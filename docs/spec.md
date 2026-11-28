@@ -549,6 +549,15 @@ parameter := (param name type)
 - 立即结束整个程序（不只是当前函数），先刷新标准输出与标准错误，再以 `status` 作为进程退出码。
 - 与 `return` 相同，`exit` 永不产生值，可出现在任意期望类型的上下文中，例如 `(if bad (exit 1) value)`。
 
+```text
+(run-process program args)
+```
+
+- `program` 为 `string`，`args` 为 `(array string)`，返回 `int`。
+- 按 `PATH` 查找 `program` 并以 `args` 为参数运行，等待其结束，返回其退出码；被信号终止时返回 128 加信号编号。
+- 子进程继承本程序的标准输入、标准输出与标准错误。启动前先刷新本程序的标准输出与标准错误，因此输出顺序与执行顺序一致。通过库接口运行时，子进程写的是宿主进程的标准输出，而不是传入的输出缓冲。
+- 程序无法启动（不存在、无执行权限等）时为运行时错误。
+
 ## 12. 显示规则
 
 | 值 | 显示形式 |
@@ -644,9 +653,10 @@ Rust 解释器负责定义可观察行为：类型检查、求值顺序、错误
 3. 解释器或字节码执行器，跑通现有测试。
 4. 代码生成后端与优化。
 
-当前 `compiler.ovo` 已实现完整前端：
+自举编译器按版本存放在 `compilers/` 下，见 `docs/bootstrap.md` 第 3 节。当前版本 v0（`compilers/v0/compiler.ovo`，单文件）已实现完整前端与 LLVM 后端：
 
-- `ovo run compiler.ovo <file.ovo>`：词法与语法分析（对应 `src/lexer.rs`、`src/parser.rs`），输出 S-表达式 AST 或词法/语法错误。
-- `ovo run compiler.ovo check <file.ovo>`：再做表单解析与类型检查（对应 `src/surface.rs`、`src/typeck.rs`）。诊断写到标准错误，格式与 `ovo check` 一致，出错时退出码为 1。
+- `ovo run compilers/v0/compiler.ovo <file.ovo>`：词法与语法分析（对应 `src/lexer.rs`、`src/parser.rs`），输出 S-表达式 AST 或词法/语法错误。
+- `ovo run compilers/v0/compiler.ovo check <file.ovo>`：再做表单解析与类型检查（对应 `src/surface.rs`、`src/typeck.rs`）。诊断写到标准错误，格式与 `ovo check` 一致，出错时退出码为 1。
+- `ovo run compilers/v0/compiler.ovo build <file.ovo> -o <output>`：检查通过后生成 LLVM IR，并调用 clang（默认 `clang-18`，可用 `--cc` 指定）与 `compilers/v0/runtime/`（可用 `--runtime` 指定）中的 C 运行时链接成可执行文件，其行为与 `ovo run` 一致；加 `--emit-llvm` 时只输出 LLVM IR。v0 已能编译自身并达到不动点，见 `docs/bootstrap.md`。
 
 `tests/selfhost_check.rs` 用手写用例和确定性的变异模糊测试逐字比对两者的诊断输出与退出码。

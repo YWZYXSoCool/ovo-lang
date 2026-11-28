@@ -1,0 +1,5 @@
+err to-stderr
+tests/cases/run-process.ovo:7:5: runtime error: cannot run process 'no-such-program-ovo': No such file or directory (os error 2)
+    (run-process "no-such-program-ovo" (array "x"))
+    ^
+  in function 'main'

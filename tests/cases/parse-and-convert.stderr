@@ -1,0 +1,4 @@
+tests/cases/parse-and-convert.ovo:7:5: runtime error: cannot parse "9223372036854775808" as int
+    (parse-int "9223372036854775808")
+    ^
+  in function 'main'

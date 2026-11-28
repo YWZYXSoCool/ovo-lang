@@ -1,0 +1,6 @@
+true false
+true true
+true false true
+true false
+E.B(P(7, "q\""), [])
+E.B(P(9, "h"), [1, 2])

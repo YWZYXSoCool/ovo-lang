@@ -1,6 +1,6 @@
 //! Unicode tables for the C runtime are generated from the Rust toolchain's
 //! own behavior, so the runtime matches the reference interpreter by
-//! construction. This test checks the committed `runtime/ovo_unicode_data.c`
+//! construction. This test checks the committed `compilers/v0/runtime/ovo_unicode_data.c`
 //! is current (regenerate with `OVO_BLESS=1 cargo test --test runtime_unicode`)
 //! and that the C string operations match the interpreter's builtins.
 
@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const DATA_PATH: &str = "runtime/ovo_unicode_data.c";
+const DATA_PATH: &str = "compilers/v0/runtime/ovo_unicode_data.c";
 
 fn scalars() -> impl Iterator<Item = char> {
     (0u32..=0x10FFFF).filter_map(char::from_u32)
@@ -164,9 +164,9 @@ fn build_driver() -> PathBuf {
             "-Wall",
             "-Wextra",
             "-Werror",
-            "runtime/ovo_string.c",
-            "runtime/ovo_unicode_data.c",
-            "runtime/tests/string_driver.c",
+            "compilers/v0/runtime/ovo_string.c",
+            "compilers/v0/runtime/ovo_unicode_data.c",
+            "compilers/v0/runtime/tests/string_driver.c",
             "-o",
         ])
         .arg(&out)

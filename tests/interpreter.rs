@@ -648,10 +648,10 @@ fn reading_missing_file_is_runtime_error() {
 
 #[test]
 fn selfhost_lexer_prints_usage_without_arguments() {
-    let compiler = include_str!("../compiler.ovo");
+    let compiler = include_str!("../compilers/v0/compiler.ovo");
     assert_eq!(
         run(compiler),
-        "usage: compiler.ovo <file.ovo>\n       compiler.ovo check <file.ovo>\n"
+        "usage: compiler.ovo <file.ovo>\n       compiler.ovo check <file.ovo>\n       compiler.ovo build <file.ovo> -o <output> [--emit-llvm] [--runtime <dir>] [--cc <clang>]\n"
     );
 }
 
@@ -660,7 +660,7 @@ fn selfhost_lexer_tokenizes_source() {
     let path = format!("target/ovo-selfhost-lex-{}.txt", std::process::id());
     let sample = "(hello \"world\")\n; comment\n42\n";
     std::fs::write(&path, sample).expect("failed to write lexer sample");
-    let compiler = include_str!("../compiler.ovo");
+    let compiler = include_str!("../compilers/v0/compiler.ovo");
     let output = run_with_args(compiler, &[path.as_str()]);
     let expected = concat!(
         "Node(NodeKind.NodeList([Node(NodeKind.NodeAtom(\"hello\"), Span(1, 2)), Node(NodeKind.NodeStr(\"world\"), Span(1, 8))]), Span(1, 1))\n",
@@ -676,7 +676,7 @@ fn selfhost_lexer_decodes_escapes() {
     let sample = r#""x\t\"\\"
 "#;
     std::fs::write(&path, sample).expect("failed to write lexer sample");
-    let compiler = include_str!("../compiler.ovo");
+    let compiler = include_str!("../compilers/v0/compiler.ovo");
     let output = run_with_args(compiler, &[path.as_str()]);
     let expected = concat!(r#"Node(NodeKind.NodeStr("x\t\"\\"), Span(1, 1))"#, "\n");
     assert_eq!(output, expected);
@@ -687,7 +687,7 @@ fn selfhost_lexer_decodes_escapes() {
 fn selfhost_lexer_reports_string_errors() {
     let unterminated = format!("target/ovo-selfhost-bad-{}.txt", std::process::id());
     std::fs::write(&unterminated, "(foo \"bar").expect("failed to write lexer sample");
-    let compiler = include_str!("../compiler.ovo");
+    let compiler = include_str!("../compilers/v0/compiler.ovo");
     let output = run_with_args(compiler, &[unterminated.as_str()]);
     assert_eq!(output, "lex error at 1:6: unterminated string literal\n");
     let _ = std::fs::remove_file(&unterminated);
@@ -747,7 +747,7 @@ fn reference_parser_output(source: &str) -> String {
 
 #[test]
 fn selfhost_parser_matches_reference_parser() {
-    let compiler = include_str!("../compiler.ovo");
+    let compiler = include_str!("../compilers/v0/compiler.ovo");
     let path = format!("target/ovo-selfhost-parse-{}.txt", std::process::id());
     let mut samples: Vec<String> = vec![
         String::new(),
@@ -792,7 +792,7 @@ fn selfhost_parser_matches_reference_parser() {
 
 #[test]
 fn selfhost_parser_builds_nodes() {
-    let compiler = include_str!("../compiler.ovo");
+    let compiler = include_str!("../compilers/v0/compiler.ovo");
     let path = format!("target/ovo-selfhost-nodes-{}.txt", std::process::id());
     std::fs::write(&path, "(a \"b\")").expect("failed to write parser sample");
     let output = run_with_args(compiler, &[path.as_str()]);

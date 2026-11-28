@@ -798,7 +798,55 @@ impl<'a, 'o> Interpreter<'a, 'o> {
         if builtin == Builtin::Exit {
             return Err(self.exit(&values[0], span));
         }
+        if builtin == Builtin::RunProcess {
+            return self.run_process(&values, span).map(Flow::Value);
+        }
         apply_builtin(builtin, &values, span).map(Flow::Value)
+    }
+
+    /// Runs a program with inherited stdio and returns its exit status
+    /// (128 + signal number when it is killed by a signal).
+    fn run_process(&mut self, values: &[Value], span: Span) -> Result<Value, RuntimeError> {
+        let program = match &values[0] {
+            Value::Str(text) => text.clone(),
+            other => {
+                return Err(builtin_type_error(
+                    "run-process",
+                    "a program string",
+                    other,
+                    span,
+                ));
+            }
+        };
+        let args: Vec<String> = match &values[1] {
+            Value::Array(items) => items
+                .borrow()
+                .iter()
+                .map(|item| match item {
+                    Value::Str(text) => text.to_string(),
+                    other => other.display(),
+                })
+                .collect(),
+            other => {
+                return Err(builtin_type_error(
+                    "run-process",
+                    "an argument array",
+                    other,
+                    span,
+                ));
+            }
+        };
+        self.flush_streams(Some(span))?;
+        let status = std::process::Command::new(program.as_ref())
+            .args(&args)
+            .status()
+            .map_err(|error| {
+                RuntimeError::at(
+                    span,
+                    format!("cannot run process '{}': {}", program.as_ref(), error),
+                )
+            })?;
+        Ok(Value::Int(exit_code(status)))
     }
 
     /// Records the exit status and returns the error used to unwind the
@@ -1368,11 +1416,30 @@ fn apply_builtin(builtin: Builtin, values: &[Value], span: Span) -> Result<Value
                 }),
             other => Err(builtin_type_error(name, "an int code point", other, span)),
         },
+        Builtin::RunProcess => Err(internal_error(
+            span,
+            "run-process must be handled by the interpreter",
+        )),
         Builtin::Exit => Err(internal_error(
             span,
             "exit must be handled by the interpreter",
         )),
     }
+}
+
+#[cfg(unix)]
+fn exit_code(status: std::process::ExitStatus) -> i64 {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => code as i64,
+        (None, Some(signal)) => 128 + signal as i64,
+        (None, None) => -1,
+    }
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: std::process::ExitStatus) -> i64 {
+    status.code().map_or(-1, |code| code as i64)
 }
 
 fn internal_error(span: Span, message: impl Into<String>) -> RuntimeError {

@@ -664,6 +664,7 @@
         (case "remove" 2)
         (case "write-file" 2)
         (case "append-file" 2)
+        (case "run-process" 2)
         (else
             (if (contains
                     (array
@@ -2120,16 +2121,23 @@
         unit)
 ))
 
-(fn check-program ((param f Fail) (param program Program)) Unit (
-    (let cx (Checker f (array) (array) (array) (array) (array) (array) (array) (TyUnit)))
+(fn empty-checker ((param f Fail)) Checker (
+    (Checker f (array) (array) (array) (array) (array) (array) (array) (TyUnit))
+))
+
+; Checks `program`, recording expression types in the AST, and returns the
+; checker's tables (signatures, struct and enum layouts) for the backend.
+(fn check-program ((param f Fail) (param program Program)) Checker (
+    (let cx (empty-checker f))
     (collect-definitions cx program)
-    (if (bad? cx) (return) unit)
+    (if (bad? cx) (return cx) unit)
     (let index 0)
     (while (< index (len (. program fns)))
         (check-function cx (at (. program fns) index))
-        (if (bad? cx) (return) unit)
+        (if (bad? cx) (return cx) unit)
         (set index (+ index 1))
     )
+    cx
 ))
 
 (fn check-function ((param cx Checker) (param function FnDef)) Unit (
@@ -2840,6 +2848,11 @@
         (case "ord" (check-arg cx args 0 string-ty) int-ty)
         (case "chr" (check-arg cx args 0 int-ty) string-ty)
         (case "exit" (check-arg cx args 0 int-ty) (TyNever))
+        (case "run-process"
+            (check-arg cx args 0 string-ty)
+            (check-arg cx args 1 (TyArray string-ty))
+            int-ty
+        )
         (else (type-error cx span (+ "unknown builtin '" name "'")))
     )
 ))
@@ -3032,7 +3045,12 @@
                 (case ParseFailure (message span) (fail-at f span message))
                 (case ParsedNodes (nodes)
                     (let program (build-program f nodes))
-                    (if (. f failed) unit (check-program f program))
+                    (if (. f failed)
+                        unit
+                        (do
+                            (check-program f program)
+                            unit
+                        ))
                 )
             )
         )
@@ -3043,6 +3061,1778 @@
             (exit 1)
         )
         unit)
+))
+
+; ---------------------------------------------------------------------------
+; LLVM backend: typed AST -> LLVM IR text, linked against
+; compilers/v0/runtime/libovort.a.
+;
+; The ABI is documented in compilers/v0/runtime/ovort.h and docs/bootstrap.md 5.1. Every
+; local lives in an entry-block alloca and every value crossing a join point
+; (if/match results, short-circuit operators) goes through one, so no phi
+; nodes are needed; LLVM's mem2reg promotes them. An expression of type `!`
+; ends its block (ret/unreachable) and code after it continues in a fresh,
+; unreachable block, where its value is `poison`.
+; ---------------------------------------------------------------------------
+
+(struct Val (
+    (field text string)
+    (field ty Ty)
+))
+
+(struct GenScope (
+    (field names (array string))
+    (field slots (array string))
+    (field tys (array Ty))
+))
+
+(struct Gen (
+    (field cx Checker)
+    (field path string)
+    (field lines (array string))
+    (field allocas (array string))
+    (field globals (array string))
+    (field functions (array string))
+    (field next-id int)
+    (field literals (array string))
+    (field scopes (array GenScope))
+    (field ret Ty)
+    (field show-queue (array Ty))
+    (field show-done (array string))
+    (field eq-queue (array Ty))
+    (field eq-done (array string))
+    (field failed bool)
+    (field message string)
+))
+
+(fn unsupported ((param g Gen) (param what string)) Unit (
+    (if (. g failed)
+        unit
+        (do
+            (set-field g failed true)
+            (set-field g message (+ "unsupported by the LLVM backend: " what))
+        ))
+))
+
+(fn ins ((param g Gen) (param line string)) Unit (
+    (push (. g lines) (+ "  " line))
+))
+
+(fn fresh-id ((param g Gen)) string (
+    (set-field g next-id (+ (. g next-id) 1))
+    (str (. g next-id))
+))
+
+(fn tmp ((param g Gen)) string (
+    (+ "%t" (fresh-id g))
+))
+
+(fn new-label ((param g Gen) (param prefix string)) string (
+    (+ prefix "." (fresh-id g))
+))
+
+(fn place-label ((param g Gen) (param name string)) Unit (
+    (push (. g lines) (+ name ":"))
+))
+
+; Ends the current block with `terminator` and opens an unreachable one so
+; code after a diverging expression stays well formed.
+(fn terminate ((param g Gen) (param terminator string)) Unit (
+    (ins g terminator)
+    (place-label g (new-label g "dead"))
+))
+
+(fn val ((param text string) (param ty Ty)) Val (
+    (if (never? ty) (Val "poison" ty) (Val text ty))
+))
+
+(fn unit-val () Val (
+    (Val "0" (TyUnit))
+))
+
+; --- types -------------------------------------------------------------------
+
+(fn ll-type ((param ty Ty)) string (
+    (match ty
+        (case TyInt () "i64")
+        (case TyFloat () "double")
+        (case TyBool () "i1")
+        (case TyUnit () "i8")
+        (case TyNever () "i8")
+        (else "ptr")
+    )
+))
+
+(fn ll-size ((param ty Ty)) string (
+    (match ty
+        (case TyBool () "1")
+        (case TyUnit () "1")
+        (case TyNever () "1")
+        (else "8")
+    )
+))
+
+(fn ll-ret-type ((param ty Ty)) string (
+    (if (= ty (TyUnit)) "void" (ll-type ty))
+))
+
+(fn struct-ll-name ((param name string)) string (
+    (+ "%\"struct." name "\"")
+))
+
+(fn variant-ll-name ((param enum-name string) (param variant string)) string (
+    (+ "%\"enum." enum-name "." variant "\"")
+))
+
+; Name fragment identifying a type in generated helper names.
+(fn mangle ((param ty Ty)) string (
+    (match ty
+        (case TyInt () "int")
+        (case TyFloat () "float")
+        (case TyBool () "bool")
+        (case TyString () "string")
+        (case TyUnit () "unit")
+        (case TyNever () "never")
+        (case TyArray (inner) (+ "array." (mangle inner)))
+        (case TyStruct (name) (+ "s." name))
+        (case TyEnum (name) (+ "e." name))
+    )
+))
+
+; Comma-separated LLVM types of `tys`.
+(fn ll-type-list ((param tys (array Ty))) string (
+    (let parts (array string) (array))
+    (let index 0)
+    (while (< index (len tys))
+        (push parts (ll-type (at tys index)))
+        (set index (+ index 1))
+    )
+    (join parts ", ")
+))
+
+; --- constants -----------------------------------------------------------------
+
+(fn hex-digits ((param value int) (param width int)) string (
+    (let digits (chars "0123456789ABCDEF"))
+    (let parts (array string) (array))
+    (let rest value)
+    (let index 0)
+    (while (< index width)
+        (insert parts 0 (at digits (% rest 16)))
+        (set rest (/ rest 16))
+        (set index (+ index 1))
+    )
+    (join parts "")
+))
+
+; LLVM IR spells doubles as their IEEE-754 bit pattern in hex. ovo has no
+; bit casts, so the fields are derived with exact scaling by two.
+(fn float-literal ((param value float)) string (
+    (if (= value (/ 1.0 0.0)) (return "0x7FF0000000000000") unit)
+    (if (= value (/ -1.0 0.0)) (return "0xFFF0000000000000") unit)
+    (let sign 0)
+    (let magnitude value)
+    (if (or (< value 0.0) (and (= value 0.0) (< (/ 1.0 value) 0.0)))
+        (do
+            (set sign 1)
+            (set magnitude (- value))
+        )
+        unit)
+    (if (= magnitude 0.0) (return (+ "0x" (hex-digits (* sign 2048) 3) "0000000000000")) unit)
+    (let exponent 0)
+    (while (>= magnitude 2.0)
+        (set magnitude (/ magnitude 2.0))
+        (set exponent (+ exponent 1))
+    )
+    (while (< magnitude 1.0)
+        (set magnitude (* magnitude 2.0))
+        (set exponent (- exponent 1))
+    )
+    (let biased (+ exponent 1023))
+    (let mantissa 0)
+    (if (<= biased 0)
+        (do
+            ; subnormal: value = mantissa * 2^-1074
+            (let scaled magnitude)
+            (let shift (+ exponent 1074))
+            (while (> shift 0)
+                (set scaled (* scaled 2.0))
+                (set shift (- shift 1))
+            )
+            (set mantissa (to-int scaled))
+            (set biased 0)
+        )
+        (do
+            (let fraction (- magnitude 1.0))
+            (let bit 0)
+            (while (< bit 52)
+                (set fraction (* fraction 2.0))
+                (set bit (+ bit 1))
+            )
+            (set mantissa (to-int fraction))
+        ))
+    (+ "0x" (hex-digits (+ (* sign 2048) biased) 3) (hex-digits mantissa 13))
+))
+
+; Bytes of `text` escaped for an LLVM c"..." string.
+(fn ll-escape ((param text string)) string (
+    (let parts (array string) (array))
+    (let items (bytes text))
+    (let index 0)
+    (while (< index (len items))
+        (let byte (at items index))
+        (if (and (>= byte 32) (< byte 127) (not (= byte 34)) (not (= byte 92)))
+            (push parts (chr byte))
+            (push parts (+ "\\" (hex-digits byte 2))))
+        (set index (+ index 1))
+    )
+    (join parts "")
+))
+
+; Global holding the OvoStr for `text`; identical literals share one global.
+(fn string-literal ((param g Gen) (param text string)) string (
+    (let index (index-of (. g literals) text))
+    (if (>= index 0) (return (+ "@str." (str index))) unit)
+    (let name (+ "@str." (str (len (. g literals)))))
+    (push (. g literals) text)
+    (let size (str (+ (len (bytes text)) 1)))
+    (push (. g globals)
+        (+ name " = private unnamed_addr constant { i64, i64, [" size " x i8] } { i64 "
+            (str (len (bytes text))) ", i64 " (str (len text)) ", [" size " x i8] c\""
+            (ll-escape text) "\\00\" }, align 8"))
+    name
+))
+
+; Global C string `text` (function names for the call trace).
+(fn c-string ((param g Gen) (param name string) (param text string)) Unit (
+    (push (. g globals)
+        (+ name " = private unnamed_addr constant [" (str (+ (len (bytes text)) 1))
+            " x i8] c\"" (ll-escape text) "\\00\""))
+))
+
+(fn span-args ((param span Span)) string (
+    (+ "i64 " (str (. span line)) ", i64 " (str (. span col)))
+))
+
+; --- scopes ----------------------------------------------------------------------
+
+(fn gen-push-scope ((param g Gen)) Unit (
+    (push (. g scopes) (GenScope (array) (array) (array)))
+))
+
+(fn gen-pop-scope ((param g Gen)) Unit (
+    (remove (. g scopes) (- (len (. g scopes)) 1))
+))
+
+; New entry-block slot holding a value of type `ty`.
+(fn new-slot ((param g Gen) (param ty Ty)) string (
+    (let slot (+ "%v" (fresh-id g)))
+    (push (. g allocas) (+ "  " slot " = alloca " (ll-type ty)))
+    slot
+))
+
+(fn bind ((param g Gen) (param name string) (param ty Ty) (param value Val)) Unit (
+    (let slot (new-slot g ty))
+    (ins g (+ "store " (ll-type ty) " " (. value text) ", ptr " slot))
+    (let scope (at (. g scopes) (- (len (. g scopes)) 1)))
+    (push (. scope names) name)
+    (push (. scope slots) slot)
+    (push (. scope tys) ty)
+))
+
+; Slot of the innermost binding of `name` (as "slot", with its type).
+(fn find-binding ((param g Gen) (param name string)) Val (
+    (let scope-index (- (len (. g scopes)) 1))
+    (while (>= scope-index 0)
+        (let scope (at (. g scopes) scope-index))
+        (let index (- (len (. scope names)) 1))
+        (while (>= index 0)
+            (if (= (at (. scope names) index) name)
+                (return (Val (at (. scope slots) index) (at (. scope tys) index)))
+                unit)
+            (set index (- index 1))
+        )
+        (set scope-index (- scope-index 1))
+    )
+    (Val "poison" (TyNever))
+))
+
+(fn load ((param g Gen) (param ty Ty) (param address string)) Val (
+    (if (never? ty) (return (Val "poison" ty)) unit)
+    (let result (tmp g))
+    (ins g (+ result " = load " (ll-type ty) ", ptr " address))
+    (Val result ty)
+))
+
+(fn store ((param g Gen) (param value Val) (param ty Ty) (param address string)) Unit (
+    (ins g (+ "store " (ll-type ty) " " (. value text) ", ptr " address))
+))
+
+; Address of field `index` of the LLVM struct type `type-name` at `base`.
+(fn field-address ((param g Gen) (param type-name string) (param base string) (param index int)) string (
+    (let result (tmp g))
+    (ins g (+ result " = getelementptr " type-name ", ptr " base ", i32 0, i32 " (str index)))
+    result
+))
+
+(fn call-value ((param g Gen) (param ty Ty) (param callee string) (param args string)) Val (
+    (let result (tmp g))
+    (ins g (+ result " = call " (ll-type ty) " " callee "(" args ")"))
+    (Val result ty)
+))
+
+; Allocates `type-name` on the GC heap.
+(fn alloc-object ((param g Gen) (param type-name string)) string (
+    (let size-ptr (tmp g))
+    (ins g (+ size-ptr " = getelementptr " type-name ", ptr null, i32 1"))
+    (let size (tmp g))
+    (ins g (+ size " = ptrtoint ptr " size-ptr " to i64"))
+    (. (call-value g (TyString) "@ovo_alloc" (+ "i64 " size)) text)
+))
+
+; --- program -----------------------------------------------------------------------
+
+(fn struct-info-of ((param g Gen) (param name string)) StructInfo (
+    (at (. (. g cx) structs) (find-struct (. g cx) name))
+))
+
+(fn enum-info-of ((param g Gen) (param name string)) EnumInfo (
+    (at (. (. g cx) enums) (find-enum (. g cx) name))
+))
+
+(fn variant-tag ((param info EnumInfo) (param variant string)) int (
+    (index-of (. info variant-names) variant)
+))
+
+(fn emit-type-definitions ((param g Gen)) Unit (
+    (let structs (. (. g cx) structs))
+    (let index 0)
+    (while (< index (len structs))
+        (let info (at structs index))
+        (push (. g globals)
+            (+ (struct-ll-name (. info name)) " = type { " (ll-type-list (. info field-tys)) " }"))
+        (set index (+ index 1))
+    )
+    (let enums (. (. g cx) enums))
+    (set index 0)
+    (while (< index (len enums))
+        (let info (at enums index))
+        (let variant-index 0)
+        (while (< variant-index (len (. info variant-names)))
+            (let variant (at (. info variant-names) variant-index))
+            (let payload (at (. info payloads) variant-index))
+            (let fields (if (= (len payload) 0) "i32" (+ "i32, " (ll-type-list payload))))
+            (push (. g globals)
+                (+ (variant-ll-name (. info name) variant) " = type { " fields " }"))
+            (if (= (len payload) 0)
+                (push (. g globals)
+                    (+ "@\"unit." (. info name) "." variant "\" = private unnamed_addr constant "
+                        (variant-ll-name (. info name) variant) " { i32 " (str variant-index) " }"))
+                unit)
+            (set variant-index (+ variant-index 1))
+        )
+        (set index (+ index 1))
+    )
+))
+
+(fn gen-function ((param g Gen) (param function FnDef)) Unit (
+    (let signature (at (. (. g cx) fns) (find-fn (. g cx) (. function name))))
+    (set-field g lines (array))
+    (set-field g allocas (array))
+    (set-field g scopes (array))
+    (set-field g ret (. signature ret))
+    (gen-push-scope g)
+    (let is-main (= (. function name) "main"))
+    (let params (array string) (array))
+    (let index 0)
+    (while (< index (len (. function params)))
+        (let ty (at (. signature params) index))
+        (push params (+ (ll-type ty) " %p" (str index)))
+        (bind g (. (at (. function params) index) name) ty (Val (+ "%p" (str index)) ty))
+        (set index (+ index 1))
+    )
+    (let header
+        (if is-main
+            (if (= (len params) 0) "define void @ovo_entry(ptr %unused) {" "define void @ovo_entry(ptr %p0) {")
+            (+ "define internal " (ll-ret-type (. signature ret)) " @\"ovo." (. function name) "\"("
+                (join params ", ") ") {")))
+    (c-string g (+ "@\"fn." (. function name) "\"") (. function name))
+    (let last (unit-val))
+    (set index 0)
+    (while (< index (len (. function body)))
+        (set last (gen-expr g (at (. function body) index)))
+        (if (. g failed) (return) unit)
+        (set index (+ index 1))
+    )
+    (if (= (. signature ret) (TyUnit))
+        (ins g "ret void")
+        (ins g (+ "ret " (ll-type (. signature ret)) " " (. last text))))
+    (let parts (array string) (array header "entry:"))
+    (set index 0)
+    (while (< index (len (. g allocas)))
+        (push parts (at (. g allocas) index))
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. g lines)))
+        (push parts (at (. g lines) index))
+        (set index (+ index 1))
+    )
+    (push parts "}")
+    (push (. g functions) (join parts "\n"))
+))
+
+; --- expressions -----------------------------------------------------------------------
+
+(fn gen-sequence ((param g Gen) (param body (array Expr))) Val (
+    (let last (unit-val))
+    (let index 0)
+    (while (< index (len body))
+        (set last (gen-expr g (at body index)))
+        (set index (+ index 1))
+    )
+    last
+))
+
+(fn gen-scoped-sequence ((param g Gen) (param body (array Expr))) Val (
+    (gen-push-scope g)
+    (let result (gen-sequence g body))
+    (gen-pop-scope g)
+    result
+))
+
+; A slot for a branching expression's result, or "" when no value flows
+; (Unit or `!`).
+(fn result-slot ((param g Gen) (param ty Ty)) string (
+    (if (or (= ty (TyUnit)) (never? ty)) "" (new-slot g ty))
+))
+
+(fn store-result ((param g Gen) (param slot string) (param value Val) (param ty Ty)) Unit (
+    (if (= slot "") unit (store g value ty slot))
+))
+
+(fn load-result ((param g Gen) (param slot string) (param ty Ty)) Val (
+    (if (= slot "")
+        (if (never? ty) (Val "poison" ty) (unit-val))
+        (load g ty slot))
+))
+
+(fn gen-exprs ((param g Gen) (param exprs (array Expr))) (array Val) (
+    (let values (array Val) (array))
+    (let index 0)
+    (while (< index (len exprs))
+        (push values (gen-expr g (at exprs index)))
+        (set index (+ index 1))
+    )
+    values
+))
+
+(fn typed-args ((param values (array Val)) (param tys (array Ty))) string (
+    (let parts (array string) (array))
+    (let index 0)
+    (while (< index (len values))
+        (let ty (at tys index))
+        (push parts (+ (ll-type ty) " " (. (at values index) text)))
+        (set index (+ index 1))
+    )
+    (join parts ", ")
+))
+
+(fn gen-call ((param g Gen) (param expr Expr) (param name string) (param args (array Expr))) Val (
+    (let cx (. g cx))
+    (let values (gen-exprs g args))
+    (let fn-index (find-fn cx name))
+    (if (>= fn-index 0)
+        (do
+            (let signature (at (. cx fns) fn-index))
+            (if (= name "main")
+                (return (do (unsupported g "calling main") (unit-val)))
+                unit)
+            (ins g (+ "call void @ovo_push_frame(ptr @\"fn." name "\", " (span-args (. expr span)) ")"))
+            (let callee (+ "@\"ovo." name "\""))
+            (let arg-text (typed-args values (. signature params)))
+            (let result
+                (if (= (. signature ret) (TyUnit))
+                    (do
+                        (ins g (+ "call void " callee "(" arg-text ")"))
+                        (unit-val)
+                    )
+                    (call-value g (. signature ret) callee arg-text)))
+            (ins g "call void @ovo_pop_frame()")
+            (return result)
+        )
+        unit)
+    (let struct-index (find-struct cx name))
+    (if (>= struct-index 0)
+        (do
+            (let info (at (. cx structs) struct-index))
+            (let type-name (struct-ll-name name))
+            (let object (alloc-object g type-name))
+            (let index 0)
+            (while (< index (len values))
+                (let ty (at (. info field-tys) index))
+                (store g (at values index) ty (field-address g type-name object index))
+                (set index (+ index 1))
+            )
+            (return (Val object (TyStruct name)))
+        )
+        unit)
+    (let ctor (at (. cx ctors) (find-ctor cx name)))
+    (let info (enum-info-of g (. ctor enum-name)))
+    (let tag (variant-tag info name))
+    (if (= (len values) 0)
+        (return (Val (+ "@\"unit." (. ctor enum-name) "." name "\"") (TyEnum (. ctor enum-name))))
+        unit)
+    (let type-name (variant-ll-name (. ctor enum-name) name))
+    (let object (alloc-object g type-name))
+    (ins g (+ "store i32 " (str tag) ", ptr " object))
+    (let index 0)
+    (while (< index (len values))
+        (let ty (at (. ctor payload) index))
+        (store g (at values index) ty (field-address g type-name object (+ index 1)))
+        (set index (+ index 1))
+    )
+    (Val object (TyEnum (. ctor enum-name)))
+))
+
+(fn struct-field ((param g Gen) (param ty Ty) (param field-name string)) Val (
+    ; text: LLVM type name, ty: field type; field index encoded by caller
+    (match ty
+        (case TyStruct (name)
+            (let info (struct-info-of g name))
+            (let index (index-of (. info field-names) field-name))
+            (Val (str index) (at (. info field-tys) index))
+        )
+        (else (Val "0" (TyNever)))
+    )
+))
+
+(fn gen-array ((param g Gen) (param expr Expr) (param elements (array Expr))) Val (
+    (let values (gen-exprs g elements))
+    (let ty (. expr ty))
+    (if (never? ty) (return (Val "poison" ty)) unit)
+    (let element-ty (element-type ty))
+    (let items
+        (. (call-value g ty "@ovo_array_new"
+            (+ "i64 " (ll-size element-ty) ", i64 " (str (len values)))) text))
+    (if (> (len values) 0)
+        (do
+            (let data (load g (TyString) (field-address g "{ i64, i64, ptr }" items 2)))
+            (let index 0)
+            (while (< index (len values))
+                (let address (tmp g))
+                (ins g (+ address " = getelementptr " (ll-type element-ty) ", ptr " (. data text)
+                    ", i64 " (str index)))
+                (store g (at values index) element-ty address)
+                (set index (+ index 1))
+            )
+        )
+        unit)
+    (Val items ty)
+))
+
+; Address of element `index` of `array`, bounds checked at `span`.
+(fn element-address ((param g Gen) (param items Val) (param index Val) (param span Span)) string (
+    (let element-ty (element-type (. items ty)))
+    (. (call-value g (TyString) "@ovo_array_slot"
+        (+ "ptr " (. items text) ", i64 " (. index text) ", i64 " (ll-size element-ty) ", "
+            (span-args span))) text)
+))
+
+(fn gen-expr ((param g Gen) (param expr Expr)) Val (
+    (if (. g failed) (return (Val "poison" (TyNever))) unit)
+    (let span (. expr span))
+    (let ty (. expr ty))
+    (match (. expr kind)
+        (case EUnit () (unit-val))
+        (case EInt (value) (Val (str value) (TyInt)))
+        (case EFloat (value) (Val (float-literal value) (TyFloat)))
+        (case EBool (value) (Val (if value "true" "false") (TyBool)))
+        (case EStr (text) (Val (string-literal g text) (TyString)))
+        (case EVar (name)
+            (let binding (find-binding g name))
+            (load g (. binding ty) (. binding text))
+        )
+        (case ELet (name ann value)
+            (let bound (gen-expr g value))
+            (bind g name ty bound)
+            (val (. bound text) ty)
+        )
+        (case ESet (name value)
+            (let assigned (gen-expr g value))
+            (let binding (find-binding g name))
+            (store g assigned (. binding ty) (. binding text))
+            (unit-val)
+        )
+        (case EIf (cond then-branch else-branch)
+            (let condition (gen-expr g cond))
+            (let slot (result-slot g ty))
+            (let then-label (new-label g "then"))
+            (let else-label (new-label g "else"))
+            (let join-label (new-label g "endif"))
+            (ins g (+ "br i1 " (. condition text) ", label %" then-label ", label %" else-label))
+            (place-label g then-label)
+            (gen-push-scope g)
+            (store-result g slot (gen-expr g then-branch) ty)
+            (gen-pop-scope g)
+            (ins g (+ "br label %" join-label))
+            (place-label g else-label)
+            (gen-push-scope g)
+            (store-result g slot (gen-expr g else-branch) ty)
+            (gen-pop-scope g)
+            (ins g (+ "br label %" join-label))
+            (place-label g join-label)
+            (load-result g slot ty)
+        )
+        (case EWhile (cond body)
+            (let cond-label (new-label g "while"))
+            (let body-label (new-label g "do"))
+            (let end-label (new-label g "endwhile"))
+            (ins g (+ "br label %" cond-label))
+            (place-label g cond-label)
+            (let condition (gen-expr g cond))
+            (ins g (+ "br i1 " (. condition text) ", label %" body-label ", label %" end-label))
+            (place-label g body-label)
+            (gen-scoped-sequence g body)
+            (ins g (+ "br label %" cond-label))
+            (place-label g end-label)
+            (unit-val)
+        )
+        (case EDo (body) (val (. (gen-scoped-sequence g body) text) ty))
+        (case ECall (name args) (gen-call g expr name args))
+        (case EField (object field-name)
+            (let target (gen-expr g object))
+            (let member (struct-field g (. target ty) field-name))
+            (if (never? (. target ty)) (return (Val "poison" ty)) unit)
+            (let address
+                (field-address g (struct-ll-name (show-ty (. target ty))) (. target text)
+                    (parse-int (. member text))))
+            (load g ty address)
+        )
+        (case ESetField (object field-name value)
+            (let target (gen-expr g object))
+            (let assigned (gen-expr g value))
+            (if (never? (. target ty)) (return (unit-val)) unit)
+            (let member (struct-field g (. target ty) field-name))
+            (let address
+                (field-address g (struct-ll-name (show-ty (. target ty))) (. target text)
+                    (parse-int (. member text))))
+            (store g assigned (. member ty) address)
+            (unit-val)
+        )
+        (case EArray (elements) (gen-array g expr elements))
+        (case EAt (target index)
+            (let items (gen-expr g target))
+            (let position (gen-expr g index))
+            (if (never? (. items ty)) (return (Val "poison" ty)) unit)
+            (load g ty (element-address g items position span))
+        )
+        (case ESetAt (target index value)
+            (let items (gen-expr g target))
+            (let position (gen-expr g index))
+            (let assigned (gen-expr g value))
+            (if (never? (. items ty)) (return (unit-val)) unit)
+            (store g assigned (element-type (. items ty)) (element-address g items position span))
+            (unit-val)
+        )
+        (case EPush (target value)
+            (let items (gen-expr g target))
+            (let pushed (gen-expr g value))
+            (if (never? (. items ty)) (return (unit-val)) unit)
+            (let element-ty (element-type (. items ty)))
+            (let slot
+                (call-value g (TyString) "@ovo_array_push_slot"
+                    (+ "ptr " (. items text) ", i64 " (ll-size element-ty))))
+            (store g pushed element-ty (. slot text))
+            (unit-val)
+        )
+        (case ELen (value)
+            (let target (gen-expr g value))
+            (match (. target ty)
+                (case TyString ()
+                    (load g (TyInt) (field-address g "{ i64, i64 }" (. target text) 1))
+                )
+                (case TyArray (inner) (load g (TyInt) (. target text)))
+                (else (Val "poison" (TyInt)))
+            )
+        )
+        (case EToStr (value) (show-value g (gen-expr g value) false))
+        (case EPrint (newline stderr template args) (gen-print g expr newline stderr template args))
+        (case EBinary (op operands) (gen-binary g expr op operands))
+        (case EAnd (operands) (gen-logic g operands true))
+        (case EOr (operands) (gen-logic g operands false))
+        (case ENot (operand)
+            (let value (gen-expr g operand))
+            (let result (tmp g))
+            (ins g (+ result " = xor i1 " (. value text) ", true"))
+            (Val result (TyBool))
+        )
+        (case EBuiltin (name args) (gen-builtin g expr name args))
+        (case EMatch (scrutinee arms else-branch) (gen-match g expr scrutinee arms else-branch))
+        (case EReturn (value)
+            (match value
+                (case SomeExpr (returned)
+                    (let result (gen-expr g returned))
+                    (if (= (. g ret) (TyUnit))
+                        (terminate g "ret void")
+                        (terminate g (+ "ret " (ll-type (. g ret)) " " (. result text))))
+                )
+                (case NoExpr () (terminate g "ret void"))
+            )
+            (Val "poison" (TyNever))
+        )
+    )
+))
+
+; and / or: evaluate left to right, stopping at the first false / true.
+(fn gen-logic ((param g Gen) (param operands (array Expr)) (param is-and bool)) Val (
+    (let slot (new-slot g (TyBool)))
+    (let end-label (new-label g (if is-and "and" "or")))
+    (ins g (+ "store i1 " (if is-and "false" "true") ", ptr " slot))
+    (let index 0)
+    (while (< index (len operands))
+        (let value (gen-expr g (at operands index)))
+        (if (= (+ index 1) (len operands))
+            (do
+                (store g value (TyBool) slot)
+                (ins g (+ "br label %" end-label))
+            )
+            (do
+                (let next-label (new-label g "next"))
+                (if is-and
+                    (ins g (+ "br i1 " (. value text) ", label %" next-label ", label %" end-label))
+                    (ins g (+ "br i1 " (. value text) ", label %" end-label ", label %" next-label)))
+                (place-label g next-label)
+            ))
+        (set index (+ index 1))
+    )
+    (place-label g end-label)
+    (load g (TyBool) slot)
+))
+
+; --- operators -----------------------------------------------------------------------
+
+(fn operand-type ((param values (array Val))) Ty (
+    (let index 0)
+    (while (< index (len values))
+        (if (never? (. (at values index) ty)) unit (return (. (at values index) ty)))
+        (set index (+ index 1))
+    )
+    (TyNever)
+))
+
+(fn checked-int ((param g Gen) (param op string) (param left string) (param right string) (param span Span)) string (
+    (. (call-value g (TyInt) (+ "@ovo.checked." op)
+        (+ "i64 " left ", i64 " right ", " (span-args span))) text)
+))
+
+(fn float-op ((param g Gen) (param instruction string) (param left string) (param right string)) string (
+    (let result (tmp g))
+    (ins g (+ result " = " instruction " double " left ", " right))
+    result
+))
+
+(fn gen-binary ((param g Gen) (param expr Expr) (param op string) (param operands (array Expr))) Val (
+    (let values (gen-exprs g operands))
+    (let ty (operand-type values))
+    (let span (. expr span))
+    (if (never? ty) (return (Val "poison" (. expr ty))) unit)
+    (match op
+        (case "+" (fold-values g "+" values ty span))
+        (case "*" (fold-values g "*" values ty span))
+        (case "-"
+            (if (= (len values) 1)
+                (if (= ty (TyInt))
+                    (Val (checked-int g "sub" "0" (. (at values 0) text) span) ty)
+                    (do
+                        (let result (tmp g))
+                        (ins g (+ result " = fneg double " (. (at values 0) text)))
+                        (Val result ty)
+                    ))
+                (fold-values g "-" values ty span))
+        )
+        (case "/"
+            (if (= ty (TyInt))
+                (call-value g ty "@ovo_div_i64"
+                    (+ "i64 " (. (at values 0) text) ", i64 " (. (at values 1) text) ", "
+                        (span-args span)))
+                (Val (float-op g "fdiv" (. (at values 0) text) (. (at values 1) text)) ty))
+        )
+        (case "%"
+            (if (= ty (TyInt))
+                (call-value g ty "@ovo_rem_i64"
+                    (+ "i64 " (. (at values 0) text) ", i64 " (. (at values 1) text) ", "
+                        (span-args span)))
+                (Val (float-op g "frem" (. (at values 0) text) (. (at values 1) text)) ty))
+        )
+        (case "=" (equals g ty (. (at values 0) text) (. (at values 1) text)))
+        (case "!="
+            (let equal (equals g ty (. (at values 0) text) (. (at values 1) text)))
+            (let result (tmp g))
+            (ins g (+ result " = xor i1 " (. equal text) ", true"))
+            (Val result (TyBool))
+        )
+        (else (compare g op ty (. (at values 0) text) (. (at values 1) text)))
+    )
+))
+
+; Left fold of + - * over already evaluated operands.
+(fn fold-values ((param g Gen) (param op string) (param values (array Val)) (param ty Ty) (param span Span)) Val (
+    (let acc (. (at values 0) text))
+    (let index 1)
+    (while (< index (len values))
+        (let right (. (at values index) text))
+        (set acc
+            (match ty
+                (case TyInt ()
+                    (checked-int g (match op (case "+" "add") (case "-" "sub") (else "mul"))
+                        acc right span))
+                (case TyFloat ()
+                    (float-op g (match op (case "+" "fadd") (case "-" "fsub") (else "fmul"))
+                        acc right))
+                (else
+                    (. (call-value g (TyString) "@ovo_str_concat"
+                        (+ "ptr " acc ", ptr " right)) text))
+            ))
+        (set index (+ index 1))
+    )
+    (Val acc ty)
+))
+
+(fn compare ((param g Gen) (param op string) (param ty Ty) (param left string) (param right string)) Val (
+    (let result (tmp g))
+    (match ty
+        (case TyInt ()
+            (ins g (+ result " = icmp "
+                (match op (case "<" "slt") (case "<=" "sle") (case ">" "sgt") (else "sge"))
+                " i64 " left ", " right))
+        )
+        (case TyFloat ()
+            (ins g (+ result " = fcmp "
+                (match op (case "<" "olt") (case "<=" "ole") (case ">" "ogt") (else "oge"))
+                " double " left ", " right))
+        )
+        (else
+            (let order32 (tmp g))
+            (ins g (+ order32 " = call i32 @ovo_str_cmp(ptr " left ", ptr " right ")"))
+            (ins g (+ result " = icmp "
+                (match op (case "<" "slt") (case "<=" "sle") (case ">" "sgt") (else "sge"))
+                " i32 " order32 ", 0"))
+        )
+    )
+    (Val result (TyBool))
+))
+
+; --- equality ---------------------------------------------------------------------
+
+(fn equals ((param g Gen) (param ty Ty) (param left string) (param right string)) Val (
+    (let result (tmp g))
+    (match ty
+        (case TyInt () (ins g (+ result " = icmp eq i64 " left ", " right)))
+        (case TyFloat () (ins g (+ result " = fcmp oeq double " left ", " right)))
+        (case TyBool () (ins g (+ result " = icmp eq i1 " left ", " right)))
+        (case TyUnit () (ins g (+ result " = icmp eq i1 true, true")))
+        (case TyString ()
+            (let same (tmp g))
+            (ins g (+ same " = call i32 @ovo_str_eq(ptr " left ", ptr " right ")"))
+            (ins g (+ result " = icmp ne i32 " same ", 0"))
+        )
+        (else
+            (request-eq g ty)
+            (ins g (+ result " = call i1 @\"eq." (mangle ty) "\"(ptr " left ", ptr " right ")"))
+        )
+    )
+    (Val result (TyBool))
+))
+
+(fn request-eq ((param g Gen) (param ty Ty)) Unit (
+    (if (contains (. g eq-done) (mangle ty))
+        unit
+        (do
+            (push (. g eq-done) (mangle ty))
+            (push (. g eq-queue) ty)
+        ))
+))
+
+; --- display ----------------------------------------------------------------------
+
+(fn request-show ((param g Gen) (param ty Ty)) Unit (
+    (if (contains (. g show-done) (mangle ty))
+        unit
+        (do
+            (push (. g show-done) (mangle ty))
+            (push (. g show-queue) ty)
+        ))
+))
+
+; Display string of `value`; strings nested in composites are quoted.
+(fn show-value ((param g Gen) (param value Val) (param nested bool)) Val (
+    (let text (. value text))
+    (match (. value ty)
+        (case TyInt () (call-value g (TyString) "@ovo_show_int" (+ "i64 " text)))
+        (case TyFloat () (call-value g (TyString) "@ovo_show_float" (+ "double " text)))
+        (case TyBool ()
+            (let wide (tmp g))
+            (ins g (+ wide " = zext i1 " text " to i32"))
+            (call-value g (TyString) "@ovo_show_bool" (+ "i32 " wide))
+        )
+        (case TyUnit () (call-value g (TyString) "@ovo_show_unit" ""))
+        (case TyNever () (Val "poison" (TyString)))
+        (case TyString ()
+            (if nested (call-value g (TyString) "@ovo_show_nested_str" (+ "ptr " text)) value)
+        )
+        (else
+            (request-show g (. value ty))
+            (call-value g (TyString) (+ "@\"show." (mangle (. value ty)) "\"") (+ "ptr " text))
+        )
+    )
+))
+
+(fn gen-print (
+    (param g Gen)
+    (param expr Expr)
+    (param newline bool)
+    (param stderr bool)
+    (param template Expr)
+    (param args (array Expr))
+) Val (
+    (let template-value (gen-expr g template))
+    (let values (gen-exprs g args))
+    (let shown (array Val) (array))
+    (let index 0)
+    (while (< index (len values))
+        (push shown (show-value g (at values index) false))
+        (set index (+ index 1))
+    )
+    (let buffer (if (= (len shown) 0) "null" (tmp g)))
+    (if (> (len shown) 0)
+        (ins g (+ buffer " = alloca [" (str (len shown)) " x ptr]"))
+        unit)
+    (set index 0)
+    (while (< index (len shown))
+        (let address (tmp g))
+        (ins g (+ address " = getelementptr ptr, ptr " buffer ", i64 " (str index)))
+        (store g (at shown index) (TyString) address)
+        (set index (+ index 1))
+    )
+    (ins g (+ "call void @ovo_print(ptr " (. template-value text) ", i64 " (str (len shown))
+        ", ptr " buffer ", i32 " (if newline "1" "0") ", i32 " (if stderr "1" "0") ", "
+        (span-args (. expr span)) ")"))
+    (unit-val)
+))
+
+; --- match --------------------------------------------------------------------------
+
+(fn gen-match (
+    (param g Gen)
+    (param expr Expr)
+    (param scrutinee Expr)
+    (param arms (array MatchArm))
+    (param else-branch MaybeBody)
+) Val (
+    (let subject (gen-expr g scrutinee))
+    (let ty (. expr ty))
+    (if (never? (. subject ty)) (return (Val "poison" ty)) unit)
+    (let slot (result-slot g ty))
+    (let join-label (new-label g "endmatch"))
+    (let else-label (new-label g "otherwise"))
+    (match (. subject ty)
+        (case TyEnum (enum-name)
+            (let info (enum-info-of g enum-name))
+            (let tag32 (tmp g))
+            (ins g (+ tag32 " = load i32, ptr " (. subject text)))
+            (let labels (array string) (array))
+            (let cases (array string) (array))
+            (let index 0)
+            (while (< index (len arms))
+                (let label (new-label g "arm"))
+                (push labels label)
+                (match (. (at arms index) pattern)
+                    (case PVariant (variant)
+                        (push cases (+ "i32 " (str (variant-tag info variant)) ", label %" label))
+                    )
+                    (else unit)
+                )
+                (set index (+ index 1))
+            )
+            (ins g (+ "switch i32 " tag32 ", label %" else-label " [ " (join cases " ") " ]"))
+            (set index 0)
+            (while (< index (len arms))
+                (let arm (at arms index))
+                (place-label g (at labels index))
+                (gen-push-scope g)
+                (match (. arm pattern)
+                    (case PVariant (variant)
+                        (let variant-index (variant-tag info variant))
+                        (let payload (at (. info payloads) variant-index))
+                        (let type-name (variant-ll-name enum-name variant))
+                        (let binding-index 0)
+                        (while (< binding-index (len payload))
+                            (let field-ty (at payload binding-index))
+                            (let value
+                                (load g field-ty
+                                    (field-address g type-name (. subject text) (+ binding-index 1))))
+                            (bind g (at (. arm bindings) binding-index) field-ty value)
+                            (set binding-index (+ binding-index 1))
+                        )
+                    )
+                    (else unit)
+                )
+                (store-result g slot (gen-scoped-sequence g (. arm body)) ty)
+                (gen-pop-scope g)
+                (ins g (+ "br label %" join-label))
+                (set index (+ index 1))
+            )
+        )
+        (else
+            (let index 0)
+            (while (< index (len arms))
+                (let arm (at arms index))
+                (let arm-label (new-label g "arm"))
+                (let next-label (new-label g "next"))
+                (let literal
+                    (match (. arm pattern)
+                        (case PLiteral (literal) literal)
+                        (else (LUnit))
+                    ))
+                (let matched (equals g (. subject ty) (. subject text) (literal-text g literal)))
+                (ins g (+ "br i1 " (. matched text) ", label %" arm-label ", label %" next-label))
+                (place-label g arm-label)
+                (store-result g slot (gen-scoped-sequence g (. arm body)) ty)
+                (ins g (+ "br label %" join-label))
+                (place-label g next-label)
+                (set index (+ index 1))
+            )
+            (ins g (+ "br label %" else-label))
+        )
+    )
+    (place-label g else-label)
+    (match else-branch
+        (case SomeBody (body)
+            (store-result g slot (gen-scoped-sequence g body) ty)
+            (ins g (+ "br label %" join-label))
+        )
+        (case NoBody () (ins g "unreachable"))
+    )
+    (place-label g join-label)
+    (load-result g slot ty)
+))
+
+(fn literal-text ((param g Gen) (param literal Literal)) string (
+    (match literal
+        (case LUnit () "0")
+        (case LInt (value) (str value))
+        (case LFloat (value) (float-literal value))
+        (case LBool (value) (if value "true" "false"))
+        (case LStr (text) (string-literal g text))
+    )
+))
+
+; --- builtins ---------------------------------------------------------------------
+
+(fn arg-text ((param values (array Val)) (param index int)) string (
+    (. (at values index) text)
+))
+
+; Calls runtime function `callee` with pointer/int/float arguments built by
+; the caller, optionally followed by the span.
+(fn runtime-call ((param g Gen) (param ty Ty) (param callee string) (param args string)) Val (
+    (if (= ty (TyUnit))
+        (do
+            (ins g (+ "call void " callee "(" args ")"))
+            (unit-val)
+        )
+        (call-value g ty callee args))
+))
+
+; Runtime predicates return i32; ovo bools are i1.
+(fn runtime-predicate ((param g Gen) (param callee string) (param args string)) Val (
+    (let wide (tmp g))
+    (ins g (+ wide " = call i32 " callee "(" args ")"))
+    (let result (tmp g))
+    (ins g (+ result " = icmp ne i32 " wide ", 0"))
+    (Val result (TyBool))
+))
+
+(fn intrinsic ((param g Gen) (param name string) (param args string)) Val (
+    (call-value g (TyFloat) (+ "@llvm." name ".f64") args)
+))
+
+(fn gen-builtin ((param g Gen) (param expr Expr) (param name string) (param args (array Expr))) Val (
+    (let values (gen-exprs g args))
+    (let span (. expr span))
+    (let at-span (+ ", " (span-args span)))
+    (let ty (. expr ty))
+    (let first (if (> (len values) 0) (at values 0) (unit-val)))
+    (if (never? (. first ty)) (return (Val "poison" ty)) unit)
+    (let a (arg-text values 0))
+    (let ptr-a (+ "ptr " a))
+    (let ptr-ab (if (> (len values) 1) (+ "ptr " a ", ptr " (arg-text values 1)) ""))
+    (match name
+        (case "exit"
+            (ins g (+ "call void @ovo_exit(i64 " a at-span ")"))
+            (terminate g "unreachable")
+            (Val "poison" (TyNever))
+        )
+        (case "abs"
+            (if (= (. first ty) (TyInt))
+                (call-value g (TyInt) "@ovo_abs_i64" (+ "i64 " a at-span))
+                (intrinsic g "fabs" (+ "double " a)))
+        )
+        (case "min" (gen-min-max g values true span))
+        (case "max" (gen-min-max g values false span))
+        (case "sqrt"
+            (if (= (. first ty) (TyInt))
+                (do
+                    (let widened (tmp g))
+                    (ins g (+ widened " = sitofp i64 " a " to double"))
+                    (intrinsic g "sqrt" (+ "double " widened))
+                )
+                (intrinsic g "sqrt" (+ "double " a)))
+        )
+        (case "to-float"
+            (let result (tmp g))
+            (ins g (+ result " = sitofp i64 " a " to double"))
+            (Val result (TyFloat))
+        )
+        (case "to-int" (call-value g (TyInt) "@ovo_to_int" (+ "double " a at-span)))
+        (case "parse-int" (call-value g (TyInt) "@ovo_parse_int" (+ ptr-a at-span)))
+        (case "parse-float" (call-value g (TyFloat) "@ovo_parse_float" (+ ptr-a at-span)))
+        (case "upper" (call-value g ty "@ovo_str_upper" ptr-a))
+        (case "lower" (call-value g ty "@ovo_str_lower" ptr-a))
+        (case "trim" (call-value g ty "@ovo_str_trim" ptr-a))
+        (case "whitespace?" (runtime-predicate g "@ovo_str_all_whitespace" ptr-a))
+        (case "chars" (call-value g ty "@ovo_str_chars" ptr-a))
+        (case "bytes" (call-value g ty "@ovo_str_bytes" ptr-a))
+        (case "ord" (call-value g ty "@ovo_str_ord" (+ ptr-a at-span)))
+        (case "chr" (call-value g ty "@ovo_chr" (+ "i64 " a at-span)))
+        (case "starts-with" (runtime-predicate g "@ovo_str_starts_with" ptr-ab))
+        (case "ends-with" (runtime-predicate g "@ovo_str_ends_with" ptr-ab))
+        (case "split" (call-value g ty "@ovo_str_split" (+ ptr-ab at-span)))
+        (case "join" (call-value g ty "@ovo_str_join" ptr-ab))
+        (case "replace"
+            (call-value g ty "@ovo_str_replace" (+ ptr-ab ", ptr " (arg-text values 2) at-span))
+        )
+        (case "contains"
+            (if (= (. first ty) (TyString))
+                (runtime-predicate g "@ovo_str_contains" ptr-ab)
+                (gen-array-contains g first (at values 1)))
+        )
+        (case "insert"
+            (let element-ty (element-type (. first ty)))
+            (let slot
+                (call-value g (TyString) "@ovo_array_insert_slot"
+                    (+ ptr-a ", i64 " (arg-text values 1) ", i64 " (ll-size element-ty) at-span)))
+            (store g (at values 2) element-ty (. slot text))
+            (unit-val)
+        )
+        (case "remove"
+            (runtime-call g (TyUnit) "@ovo_array_remove"
+                (+ ptr-a ", i64 " (arg-text values 1) ", i64 " (ll-size (element-type (. first ty)))
+                    at-span))
+        )
+        (case "slice"
+            (call-value g ty "@ovo_array_slice"
+                (+ ptr-a ", i64 " (arg-text values 1) ", i64 " (arg-text values 2) ", i64 "
+                    (ll-size (element-type (. first ty))) at-span))
+        )
+        (case "read-file" (call-value g ty "@ovo_read_file" (+ ptr-a at-span)))
+        (case "read-lines" (call-value g ty "@ovo_read_lines" (+ ptr-a at-span)))
+        (case "write-file" (runtime-call g (TyUnit) "@ovo_write_file" (+ ptr-ab at-span)))
+        (case "append-file" (runtime-call g (TyUnit) "@ovo_append_file" (+ ptr-ab at-span)))
+        (case "file-exists?" (runtime-predicate g "@ovo_file_exists" ptr-a))
+        (case "remove-file" (runtime-call g (TyUnit) "@ovo_remove_file" (+ ptr-a at-span)))
+        (case "run-process" (call-value g (TyInt) "@ovo_run_process" (+ ptr-ab at-span)))
+        (else
+            (unsupported g (+ "builtin '" name "'"))
+            (Val "poison" ty)
+        )
+    )
+))
+
+; min/max fold left to right; floats use llvm.minnum/maxnum, which is what
+; Rust's f64::min/max compile to.
+(fn gen-min-max ((param g Gen) (param values (array Val)) (param is-min bool) (param span Span)) Val (
+    (let ty (. (at values 0) ty))
+    (let acc (. (at values 0) text))
+    (let index 1)
+    (while (< index (len values))
+        (let next (. (at values index) text))
+        (if (= ty (TyInt))
+            (do
+                (let better (tmp g))
+                (ins g (+ better " = icmp " (if is-min "slt" "sgt") " i64 " next ", " acc))
+                (let chosen (tmp g))
+                (ins g (+ chosen " = select i1 " better ", i64 " next ", i64 " acc))
+                (set acc chosen)
+            )
+            (set acc
+                (. (intrinsic g (if is-min "minnum" "maxnum")
+                    (+ "double " acc ", double " next)) text)))
+        (set index (+ index 1))
+    )
+    (Val acc ty)
+))
+
+; (contains array needle): element-wise structural equality, in order.
+(fn gen-array-contains ((param g Gen) (param items Val) (param needle Val)) Val (
+    (let element-ty (element-type (. items ty)))
+    (let found (new-slot g (TyBool)))
+    (let index-slot (new-slot g (TyInt)))
+    (ins g (+ "store i1 false, ptr " found))
+    (ins g (+ "store i64 0, ptr " index-slot))
+    (let length (load g (TyInt) (. items text)))
+    (let data (load g (TyString) (field-address g "{ i64, i64, ptr }" (. items text) 2)))
+    (let loop-label (new-label g "search"))
+    (let body-label (new-label g "probe"))
+    (let hit-label (new-label g "hit"))
+    (let miss-label (new-label g "miss"))
+    (let done-label (new-label g "searched"))
+    (ins g (+ "br label %" loop-label))
+    (place-label g loop-label)
+    (let index (load g (TyInt) index-slot))
+    (let more (tmp g))
+    (ins g (+ more " = icmp slt i64 " (. index text) ", " (. length text)))
+    (ins g (+ "br i1 " more ", label %" body-label ", label %" done-label))
+    (place-label g body-label)
+    (let address (tmp g))
+    (ins g (+ address " = getelementptr " (ll-type element-ty) ", ptr " (. data text) ", i64 "
+        (. index text)))
+    (let element (load g element-ty address))
+    (let same (equals g element-ty (. element text) (. needle text)))
+    (ins g (+ "br i1 " (. same text) ", label %" hit-label ", label %" miss-label))
+    (place-label g hit-label)
+    (ins g (+ "store i1 true, ptr " found))
+    (ins g (+ "br label %" done-label))
+    (place-label g miss-label)
+    (let following (tmp g))
+    (ins g (+ following " = add i64 " (. index text) ", 1"))
+    (ins g (+ "store i64 " following ", ptr " index-slot))
+    (ins g (+ "br label %" loop-label))
+    (place-label g done-label)
+    (load g (TyBool) found)
+))
+
+; --- generated helpers ------------------------------------------------------------
+
+(fn begin-helper ((param g Gen)) Unit (
+    (set-field g lines (array))
+    (set-field g allocas (array))
+))
+
+(fn finish-helper ((param g Gen) (param header string)) Unit (
+    (let parts (array string) (array header "entry:"))
+    (let index 0)
+    (while (< index (len (. g allocas)))
+        (push parts (at (. g allocas) index))
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. g lines)))
+        (push parts (at (. g lines) index))
+        (set index (+ index 1))
+    )
+    (push parts "}")
+    (push (. g functions) (join parts "\n"))
+))
+
+; Joins display strings with `ovo_str_join_parts`.
+(fn join-strings ((param g Gen) (param parts (array string))) Val (
+    (let buffer (tmp g))
+    (ins g (+ buffer " = alloca [" (str (len parts)) " x ptr]"))
+    (let index 0)
+    (while (< index (len parts))
+        (let address (tmp g))
+        (ins g (+ address " = getelementptr ptr, ptr " buffer ", i64 " (str index)))
+        (ins g (+ "store ptr " (at parts index) ", ptr " address))
+        (set index (+ index 1))
+    )
+    (call-value g (TyString) "@ovo_str_join_parts"
+        (+ "i64 " (str (len parts)) ", ptr " buffer))
+))
+
+(fn gen-show-helper ((param g Gen) (param ty Ty)) Unit (
+    (begin-helper g)
+    (let header (+ "define internal ptr @\"show." (mangle ty) "\"(ptr %value) {"))
+    (match ty
+        (case TyStruct (name)
+            (let info (struct-info-of g name))
+            (let type-name (struct-ll-name name))
+            (let parts (array string) (array (string-literal g (+ name "("))))
+            (let index 0)
+            (while (< index (len (. info field-tys)))
+                (if (> index 0) (push parts (string-literal g ", ")) unit)
+                (let field-ty (at (. info field-tys) index))
+                (let value (load g field-ty (field-address g type-name "%value" index)))
+                (push parts (. (show-value g value true) text))
+                (set index (+ index 1))
+            )
+            (push parts (string-literal g ")"))
+            (ins g (+ "ret ptr " (. (join-strings g parts) text)))
+        )
+        (case TyEnum (name)
+            (let info (enum-info-of g name))
+            (let tag (tmp g))
+            (ins g (+ tag " = load i32, ptr %value"))
+            (let cases (array string) (array))
+            (let labels (array string) (array))
+            (let index 0)
+            (while (< index (len (. info variant-names)))
+                (let label (new-label g "variant"))
+                (push labels label)
+                (push cases (+ "i32 " (str index) ", label %" label))
+                (set index (+ index 1))
+            )
+            (ins g (+ "switch i32 " tag ", label %" (at labels 0) " [ " (join cases " ") " ]"))
+            (set index 0)
+            (while (< index (len (. info variant-names)))
+                (let variant (at (. info variant-names) index))
+                (let payload (at (. info payloads) index))
+                (place-label g (at labels index))
+                (if (= (len payload) 0)
+                    (ins g (+ "ret ptr " (string-literal g (+ name "." variant))))
+                    (do
+                        (let type-name (variant-ll-name name variant))
+                        (let parts (array string) (array (string-literal g (+ name "." variant "("))))
+                        (let field-index 0)
+                        (while (< field-index (len payload))
+                            (if (> field-index 0) (push parts (string-literal g ", ")) unit)
+                            (let field-ty (at payload field-index))
+                            (let value
+                                (load g field-ty (field-address g type-name "%value" (+ field-index 1))))
+                            (push parts (. (show-value g value true) text))
+                            (set field-index (+ field-index 1))
+                        )
+                        (push parts (string-literal g ")"))
+                        (ins g (+ "ret ptr " (. (join-strings g parts) text)))
+                    ))
+                (set index (+ index 1))
+            )
+        )
+        (case TyArray (inner)
+            (let acc (new-slot g (TyString)))
+            (let index-slot (new-slot g (TyInt)))
+            (ins g (+ "store ptr " (string-literal g "[") ", ptr " acc))
+            (ins g (+ "store i64 0, ptr " index-slot))
+            (let length (load g (TyInt) "%value"))
+            (let data (load g (TyString) (field-address g "{ i64, i64, ptr }" "%value" 2)))
+            (let loop-label (new-label g "loop"))
+            (let body-label (new-label g "body"))
+            (let sep-label (new-label g "sep"))
+            (let elem-label (new-label g "elem"))
+            (let done-label (new-label g "done"))
+            (ins g (+ "br label %" loop-label))
+            (place-label g loop-label)
+            (let index (load g (TyInt) index-slot))
+            (let more (tmp g))
+            (ins g (+ more " = icmp slt i64 " (. index text) ", " (. length text)))
+            (ins g (+ "br i1 " more ", label %" body-label ", label %" done-label))
+            (place-label g body-label)
+            (let first (tmp g))
+            (ins g (+ first " = icmp eq i64 " (. index text) ", 0"))
+            (ins g (+ "br i1 " first ", label %" elem-label ", label %" sep-label))
+            (place-label g sep-label)
+            (let before (load g (TyString) acc))
+            (let with-sep
+                (call-value g (TyString) "@ovo_str_concat"
+                    (+ "ptr " (. before text) ", ptr " (string-literal g ", "))))
+            (store g with-sep (TyString) acc)
+            (ins g (+ "br label %" elem-label))
+            (place-label g elem-label)
+            (let address (tmp g))
+            (ins g (+ address " = getelementptr " (ll-type inner) ", ptr " (. data text) ", i64 "
+                (. index text)))
+            (let element (load g inner address))
+            (let shown (show-value g element true))
+            (let current (load g (TyString) acc))
+            (store g
+                (call-value g (TyString) "@ovo_str_concat"
+                    (+ "ptr " (. current text) ", ptr " (. shown text)))
+                (TyString) acc)
+            (let next (tmp g))
+            (ins g (+ next " = add i64 " (. index text) ", 1"))
+            (ins g (+ "store i64 " next ", ptr " index-slot))
+            (ins g (+ "br label %" loop-label))
+            (place-label g done-label)
+            (let final (load g (TyString) acc))
+            (ins g (+ "ret ptr "
+                (. (call-value g (TyString) "@ovo_str_concat"
+                    (+ "ptr " (. final text) ", ptr " (string-literal g "]"))) text)))
+        )
+        (else (ins g "ret ptr null"))
+    )
+    (finish-helper g header)
+))
+
+(fn gen-eq-helper ((param g Gen) (param ty Ty)) Unit (
+    (begin-helper g)
+    (let header (+ "define internal i1 @\"eq." (mangle ty) "\"(ptr %left, ptr %right) {"))
+    (let false-label (new-label g "differ"))
+    (match ty
+        (case TyStruct (name)
+            (let info (struct-info-of g name))
+            (let type-name (struct-ll-name name))
+            (let index 0)
+            (while (< index (len (. info field-tys)))
+                (let field-ty (at (. info field-tys) index))
+                (let left (load g field-ty (field-address g type-name "%left" index)))
+                (let right (load g field-ty (field-address g type-name "%right" index)))
+                (let same (equals g field-ty (. left text) (. right text)))
+                (let next-label (new-label g "field"))
+                (ins g (+ "br i1 " (. same text) ", label %" next-label ", label %" false-label))
+                (place-label g next-label)
+                (set index (+ index 1))
+            )
+            (ins g "ret i1 true")
+        )
+        (case TyEnum (name)
+            (let info (enum-info-of g name))
+            (let left-tag (tmp g))
+            (ins g (+ left-tag " = load i32, ptr %left"))
+            (let right-tag (tmp g))
+            (ins g (+ right-tag " = load i32, ptr %right"))
+            (let same-tag (tmp g))
+            (ins g (+ same-tag " = icmp eq i32 " left-tag ", " right-tag))
+            (let dispatch-label (new-label g "dispatch"))
+            (ins g (+ "br i1 " same-tag ", label %" dispatch-label ", label %" false-label))
+            (place-label g dispatch-label)
+            (let cases (array string) (array))
+            (let labels (array string) (array))
+            (let index 0)
+            (while (< index (len (. info variant-names)))
+                (let label (new-label g "variant"))
+                (push labels label)
+                (push cases (+ "i32 " (str index) ", label %" label))
+                (set index (+ index 1))
+            )
+            (ins g (+ "switch i32 " left-tag ", label %" (at labels 0) " [ " (join cases " ") " ]"))
+            (set index 0)
+            (while (< index (len (. info variant-names)))
+                (let variant (at (. info variant-names) index))
+                (let payload (at (. info payloads) index))
+                (let type-name (variant-ll-name name variant))
+                (place-label g (at labels index))
+                (let field-index 0)
+                (while (< field-index (len payload))
+                    (let field-ty (at payload field-index))
+                    (let left
+                        (load g field-ty (field-address g type-name "%left" (+ field-index 1))))
+                    (let right
+                        (load g field-ty (field-address g type-name "%right" (+ field-index 1))))
+                    (let same (equals g field-ty (. left text) (. right text)))
+                    (let next-label (new-label g "payload"))
+                    (ins g (+ "br i1 " (. same text) ", label %" next-label ", label %" false-label))
+                    (place-label g next-label)
+                    (set field-index (+ field-index 1))
+                )
+                (ins g "ret i1 true")
+                (set index (+ index 1))
+            )
+        )
+        (case TyArray (inner)
+            (let left-len (load g (TyInt) "%left"))
+            (let right-len (load g (TyInt) "%right"))
+            (let same-len (tmp g))
+            (ins g (+ same-len " = icmp eq i64 " (. left-len text) ", " (. right-len text)))
+            (let start-label (new-label g "start"))
+            (ins g (+ "br i1 " same-len ", label %" start-label ", label %" false-label))
+            (place-label g start-label)
+            (let left-data (load g (TyString) (field-address g "{ i64, i64, ptr }" "%left" 2)))
+            (let right-data (load g (TyString) (field-address g "{ i64, i64, ptr }" "%right" 2)))
+            (let index-slot (new-slot g (TyInt)))
+            (ins g (+ "store i64 0, ptr " index-slot))
+            (let loop-label (new-label g "loop"))
+            (let body-label (new-label g "body"))
+            (let next-label (new-label g "next"))
+            (let done-label (new-label g "done"))
+            (ins g (+ "br label %" loop-label))
+            (place-label g loop-label)
+            (let index (load g (TyInt) index-slot))
+            (let more (tmp g))
+            (ins g (+ more " = icmp slt i64 " (. index text) ", " (. left-len text)))
+            (ins g (+ "br i1 " more ", label %" body-label ", label %" done-label))
+            (place-label g body-label)
+            (let left-address (tmp g))
+            (ins g (+ left-address " = getelementptr " (ll-type inner) ", ptr " (. left-data text)
+                ", i64 " (. index text)))
+            (let right-address (tmp g))
+            (ins g (+ right-address " = getelementptr " (ll-type inner) ", ptr " (. right-data text)
+                ", i64 " (. index text)))
+            (let left (load g inner left-address))
+            (let right (load g inner right-address))
+            (let same (equals g inner (. left text) (. right text)))
+            (ins g (+ "br i1 " (. same text) ", label %" next-label ", label %" false-label))
+            (place-label g next-label)
+            (let following (tmp g))
+            (ins g (+ following " = add i64 " (. index text) ", 1"))
+            (ins g (+ "store i64 " following ", ptr " index-slot))
+            (ins g (+ "br label %" loop-label))
+            (place-label g done-label)
+            (ins g "ret i1 true")
+        )
+        (else (ins g "ret i1 true"))
+    )
+    (place-label g false-label)
+    (ins g "ret i1 false")
+    (finish-helper g header)
+))
+
+; --- module ------------------------------------------------------------------------
+
+(fn module-prelude () (array string) (
+    (let lines (array string) (array
+        "target triple = \"x86_64-pc-linux-gnu\""
+        ""
+        "declare ptr @ovo_alloc(i64)"
+        "declare void @ovo_push_frame(ptr, i64, i64)"
+        "declare void @ovo_pop_frame()"
+        "declare void @ovo_overflow(i64, i64) noreturn"
+        "declare void @ovo_exit(i64, i64, i64) noreturn"
+        "declare i64 @ovo_div_i64(i64, i64, i64, i64)"
+        "declare i64 @ovo_rem_i64(i64, i64, i64, i64)"
+        "declare ptr @ovo_array_new(i64, i64)"
+        "declare ptr @ovo_array_push_slot(ptr, i64)"
+        "declare ptr @ovo_array_slot(ptr, i64, i64, i64, i64)"
+        "declare ptr @ovo_str_concat(ptr, ptr)"
+        "declare ptr @ovo_str_join_parts(i64, ptr)"
+        "declare i32 @ovo_str_cmp(ptr, ptr)"
+        "declare i32 @ovo_str_eq(ptr, ptr)"
+        "declare ptr @ovo_show_int(i64)"
+        "declare ptr @ovo_show_float(double)"
+        "declare ptr @ovo_show_bool(i32)"
+        "declare ptr @ovo_show_unit()"
+        "declare ptr @ovo_show_nested_str(ptr)"
+        "declare void @ovo_print(ptr, i64, ptr, i32, i32, i64, i64)"
+        "declare i64 @ovo_abs_i64(i64, i64, i64)"
+        "declare ptr @ovo_str_upper(ptr)"
+        "declare ptr @ovo_str_lower(ptr)"
+        "declare ptr @ovo_str_trim(ptr)"
+        "declare i32 @ovo_str_all_whitespace(ptr)"
+        "declare i32 @ovo_str_contains(ptr, ptr)"
+        "declare i32 @ovo_str_starts_with(ptr, ptr)"
+        "declare i32 @ovo_str_ends_with(ptr, ptr)"
+        "declare ptr @ovo_str_split(ptr, ptr, i64, i64)"
+        "declare ptr @ovo_str_join(ptr, ptr)"
+        "declare ptr @ovo_str_replace(ptr, ptr, ptr, i64, i64)"
+        "declare ptr @ovo_str_chars(ptr)"
+        "declare ptr @ovo_str_bytes(ptr)"
+        "declare i64 @ovo_str_ord(ptr, i64, i64)"
+        "declare ptr @ovo_chr(i64, i64, i64)"
+        "declare i64 @ovo_parse_int(ptr, i64, i64)"
+        "declare double @ovo_parse_float(ptr, i64, i64)"
+        "declare i64 @ovo_to_int(double, i64, i64)"
+        "declare ptr @ovo_read_file(ptr, i64, i64)"
+        "declare void @ovo_write_file(ptr, ptr, i64, i64)"
+        "declare void @ovo_append_file(ptr, ptr, i64, i64)"
+        "declare ptr @ovo_read_lines(ptr, i64, i64)"
+        "declare i32 @ovo_file_exists(ptr)"
+        "declare void @ovo_remove_file(ptr, i64, i64)"
+        "declare ptr @ovo_array_insert_slot(ptr, i64, i64, i64, i64)"
+        "declare void @ovo_array_remove(ptr, i64, i64, i64, i64)"
+        "declare ptr @ovo_array_slice(ptr, i64, i64, i64, i64, i64)"
+        "declare i64 @ovo_run_process(ptr, ptr, i64, i64)"
+        "declare double @llvm.fabs.f64(double)"
+        "declare double @llvm.sqrt.f64(double)"
+        "declare double @llvm.minnum.f64(double, double)"
+        "declare double @llvm.maxnum.f64(double, double)"
+        ""))
+    (let ops (array "add" "sub" "mul"))
+    (let index 0)
+    (while (< index (len ops))
+        (let op (at ops index))
+        (push lines (+ "declare { i64, i1 } @llvm.s" op ".with.overflow.i64(i64, i64)"))
+        (push lines (+ "define internal i64 @ovo.checked." op
+            "(i64 %a, i64 %b, i64 %line, i64 %col) alwaysinline {"))
+        (push lines (+ "  %r = call { i64, i1 } @llvm.s" op ".with.overflow.i64(i64 %a, i64 %b)"))
+        (push lines "  %bad = extractvalue { i64, i1 } %r, 1")
+        (push lines "  br i1 %bad, label %overflow, label %ok")
+        (push lines "overflow:")
+        (push lines "  call void @ovo_overflow(i64 %line, i64 %col)")
+        (push lines "  unreachable")
+        (push lines "ok:")
+        (push lines "  %v = extractvalue { i64, i1 } %r, 0")
+        (push lines "  ret i64 %v")
+        (push lines "}")
+        (set index (+ index 1))
+    )
+    lines
+))
+
+(fn generate-module ((param cx Checker) (param program Program) (param path string) (param source string)) Gen (
+    (let g (Gen cx path (array) (array) (array) (array) 0 (array) (array) (TyUnit)
+        (array) (array) (array) (array) false ""))
+    (emit-type-definitions g)
+    (let index 0)
+    (while (< index (len (. program fns)))
+        (gen-function g (at (. program fns) index))
+        (if (. g failed) (return g) unit)
+        (set index (+ index 1))
+    )
+    (while (or (> (len (. g show-queue)) 0) (> (len (. g eq-queue)) 0))
+        (if (> (len (. g show-queue)) 0)
+            (do
+                (let ty (at (. g show-queue) 0))
+                (remove (. g show-queue) 0)
+                (gen-show-helper g ty)
+            )
+            (do
+                (let ty (at (. g eq-queue) 0))
+                (remove (. g eq-queue) 0)
+                (gen-eq-helper g ty)
+            ))
+    )
+    (let main (at (. cx fns) (find-fn cx "main")))
+    (push (. g globals)
+        (+ "@ovo_source_text = constant [" (str (+ (len (bytes source)) 1)) " x i8] c\""
+            (ll-escape source) "\\00\""))
+    (push (. g globals) (+ "@ovo_source_len = constant i64 " (str (len (bytes source)))))
+    (push (. g globals)
+        (+ "@ovo_source_path = constant [" (str (+ (len (bytes path)) 1)) " x i8] c\""
+            (ll-escape path) "\\00\""))
+    (push (. g globals)
+        (+ "@ovo_main_takes_args = constant i32 " (if (= (len (. main params)) 0) "0" "1")))
+    g
+))
+
+(fn module-text ((param g Gen)) string (
+    (let parts (array string) (array))
+    (push parts (join (module-prelude) "\n"))
+    (push parts (join (. g globals) "\n"))
+    (push parts (join (. g functions) "\n\n"))
+    (+ (join parts "\n\n") "\n")
+))
+
+; Front end plus code generation; reports diagnostics and exits on error.
+(fn compile-to-llvm ((param path string)) string (
+    (if (not (file-exists? path))
+        (do
+            (eprintln "error: cannot read '{}': No such file or directory (os error 2)" path)
+            (exit 1)
+        )
+        unit)
+    (let source (read-file path))
+    (let f (new-fail))
+    (let program (Program (array) (array) (array)))
+    (match (tokenize source)
+        (case Failure (message span) (fail-at f span message))
+        (case Tokens (tokens)
+            (match (parse-tokens tokens)
+                (case ParseFailure (message span) (fail-at f span message))
+                (case ParsedNodes (nodes) (set program (build-program f nodes)))
+            )
+        )
+    )
+    (let cx (if (. f failed) (empty-checker f) (check-program f program)))
+    (if (. f failed)
+        (do
+            (eprint "{}" (render-compile-error path source f))
+            (exit 1)
+        )
+        unit)
+    (let g (generate-module cx program path source))
+    (if (. g failed)
+        (do
+            (eprintln "{}: error: {}" path (. g message))
+            (exit 2)
+        )
+        unit)
+    (module-text g)
+))
+
+(struct BuildOptions (
+    (field input string)
+    (field output string)
+    (field emit-llvm bool)
+    (field runtime string)
+    (field cc string)
+))
+
+(fn build-usage-error ((param message string)) Unit (
+    (eprintln "error: {}" message)
+    (eprintln "usage: compiler.ovo build <file.ovo> -o <output> [--emit-llvm] [--runtime <dir>] [--cc <clang>]")
+    (exit 2)
+))
+
+(fn parse-build-options ((param args (array string))) BuildOptions (
+    (let options (BuildOptions "" "" false "compilers/v0/runtime" "clang-18"))
+    (let index 0)
+    (while (< index (len args))
+        (let arg (at args index))
+        (if (contains (array "-o" "--runtime" "--cc") arg)
+            (do
+                (if (>= (+ index 1) (len args))
+                    (build-usage-error (+ "missing value after " arg))
+                    unit)
+                (let value (at args (+ index 1)))
+                (match arg
+                    (case "-o" (set-field options output value))
+                    (case "--runtime" (set-field options runtime value))
+                    (else (set-field options cc value))
+                )
+                (set index (+ index 2))
+            )
+            (do
+                (if (= arg "--emit-llvm")
+                    (set-field options emit-llvm true)
+                    (if (or (starts-with arg "-") (not (= (. options input) "")))
+                        (build-usage-error (+ "unexpected argument '" arg "'"))
+                        (set-field options input arg)))
+                (set index (+ index 1))
+            ))
+    )
+    (if (= (. options input) "") (build-usage-error "missing input file") unit)
+    (if (= (. options output) "") (build-usage-error "missing -o <output>") unit)
+    options
+))
+
+(fn require-tool ((param tool string) (param what string) (param hint string)) Unit (
+    (if (= (run-process "sh" (array "-c" "command -v \"$0\" > /dev/null" tool)) 0)
+        unit
+        (do
+            (eprintln "error: {} '{}' not found; {}" what tool hint)
+            (exit 1)
+        ))
+))
+
+; compiler.ovo build <file.ovo> -o <output> [--emit-llvm] [--runtime <dir>] [--cc <clang>]
+;
+; Writes an executable linked with the runtime library <dir>/libovort.a
+; (built by <dir>/Makefile; default <dir> is "compilers/v0/runtime",
+; relative to the working directory), or with
+; --emit-llvm just the LLVM IR.
+(fn run-build ((param args (array string))) Unit (
+    (let options (parse-build-options args))
+    (let text (compile-to-llvm (. options input)))
+    (if (. options emit-llvm)
+        (return (write-file (. options output) text))
+        unit)
+    (let runtime (. options runtime))
+    (let cc (. options cc))
+    ; A missing tool would otherwise be a runtime error inside this file.
+    (require-tool cc "C compiler" "pass --cc <clang>")
+    (require-tool "make" "build tool" "it is needed to build the runtime library")
+    ; make rebuilds libovort.a only when a runtime source changed.
+    (let made (run-process "make" (array "-s" "-C" runtime (+ "CC=" cc))))
+    (if (= made 0)
+        unit
+        (do
+            (eprintln "error: building the runtime library in '{}' failed (make exit status {})"
+                runtime made)
+            (exit 1)
+        ))
+    (let ir-path (+ (. options output) ".ll"))
+    (write-file ir-path text)
+    (let status
+        (run-process cc
+            (array "-O2" ir-path (+ runtime "/libovort.a") "-lgc" "-lm" "-lpthread"
+                "-o" (. options output))))
+    (if (= status 0)
+        (remove-file ir-path)
+        (do
+            (eprintln "error: '{}' failed with exit status {}; the LLVM IR is in {}"
+                cc status ir-path)
+            (exit 1)
+        ))
 ))
 
 (fn print-nodes ((param nodes (array Node))) Unit (
@@ -3056,6 +4846,7 @@
 (fn print-usage () Unit (
     (println "usage: compiler.ovo <file.ovo>")
     (println "       compiler.ovo check <file.ovo>")
+    (println "       compiler.ovo build <file.ovo> -o <output> [--emit-llvm] [--runtime <dir>] [--cc <clang>]")
 ))
 
 (fn print-diagnostic ((param kind string) (param message string) (param span Span)) Unit (
@@ -3096,6 +4887,9 @@
     )
     (if (and (= (at args 0) "check") (= (len args) 2))
         (return (run-check (at args 1)))
+        unit)
+    (if (= (at args 0) "build")
+        (return (run-build (slice args 1 (len args))))
         unit)
     (run-parser (at args 0))
 ))

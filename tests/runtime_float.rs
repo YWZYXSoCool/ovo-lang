@@ -15,8 +15,8 @@ fn build_driver() -> PathBuf {
             "-Wall",
             "-Wextra",
             "-Werror",
-            "runtime/ovo_float.c",
-            "runtime/tests/float_driver.c",
+            "compilers/v0/runtime/ovo_float.c",
+            "compilers/v0/runtime/tests/float_driver.c",
             "-lm",
             "-o",
         ])

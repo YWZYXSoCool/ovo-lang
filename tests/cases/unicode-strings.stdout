@@ -1,0 +1,6 @@
+STRASSE Ǆ FI|όσος σ ασ.β i̇
+[é] true false false
+["tab\t", "quote\"", "back\\", "nul?", "e\u{301} \u{7} \u{200b}", "\r"]
+["a", "é", "😀"] [195, 169] 3
+["a", "", "b", ""] x--y--z
+ba true true

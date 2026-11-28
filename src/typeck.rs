@@ -1301,6 +1301,11 @@ impl Checker {
                 self.check_expr(&args[0], Some(&Ty::Int))?;
                 Ok(Ty::Never)
             }
+            Builtin::RunProcess => {
+                self.check_expr(&args[0], Some(&Ty::String))?;
+                self.check_expr(&args[1], Some(&Ty::Array(Box::new(Ty::String))))?;
+                Ok(Ty::Int)
+            }
         }
     }
 

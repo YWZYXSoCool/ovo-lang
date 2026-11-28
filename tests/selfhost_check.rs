@@ -1,4 +1,4 @@
-//! Differential tests: `compiler.ovo check` (the self-hosted front end, run
+//! Differential tests: `compilers/v0/compiler.ovo check` (the self-hosted front end, run
 //! by the reference interpreter) must produce exactly the diagnostics and exit
 //! status of the Rust front end.
 
@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ovo_lang::{DEFAULT_DEPTH_LIMIT, compile_source, error, run_source_with_io};
 
-const COMPILER: &str = include_str!("../compiler.ovo");
+const COMPILER: &str = include_str!("../compilers/v0/compiler.ovo");
 
 static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
 

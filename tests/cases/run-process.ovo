@@ -1,0 +1,8 @@
+(fn main () Unit (
+    (print "before ")
+    (println "{}" (run-process "sh" (array "-c" "echo child; exit 3")))
+    (eprint "err ")
+    (println "{}" (run-process "sh" (array "-c" "echo to-stderr >&2; kill -9 $$")))
+    (println "{}" (run-process "true" (array)))
+    (run-process "no-such-program-ovo" (array "x"))
+))

@@ -173,6 +173,7 @@ pub enum Builtin {
     Ord,
     Chr,
     Exit,
+    RunProcess,
 }
 
 impl Builtin {
@@ -210,6 +211,7 @@ impl Builtin {
             "ord" => Some(Builtin::Ord),
             "chr" => Some(Builtin::Chr),
             "exit" => Some(Builtin::Exit),
+            "run-process" => Some(Builtin::RunProcess),
             _ => None,
         }
     }
@@ -248,6 +250,7 @@ impl Builtin {
             Builtin::Ord => "ord",
             Builtin::Chr => "chr",
             Builtin::Exit => "exit",
+            Builtin::RunProcess => "run-process",
         }
     }
 
@@ -263,7 +266,8 @@ impl Builtin {
             | Builtin::Join
             | Builtin::Remove
             | Builtin::WriteFile
-            | Builtin::AppendFile => 2,
+            | Builtin::AppendFile
+            | Builtin::RunProcess => 2,
             Builtin::Abs
             | Builtin::Sqrt
             | Builtin::Upper
