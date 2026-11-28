@@ -1,0 +1,14 @@
+; ovoc v3: the root module of the compiler package (ovos.ovo). v3 is the v2
+; compiler as a standard ovos package: built with `ovos build` (see
+; docs/ovos.md); the source is otherwise v2's.
+
+(import "driver.ovo" _ *)
+
+(fn main ((param args (array string))) Unit (
+    (if (= (len args) 0)
+        (return (print-usage))
+        unit
+    )
+    (if (run-command (at args 0) (slice args 1 (len args))) (return) unit)
+    (run-parser (at args 0))
+))

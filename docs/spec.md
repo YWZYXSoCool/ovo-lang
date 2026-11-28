@@ -667,7 +667,7 @@ Rust 解释器负责定义可观察行为：类型检查、求值顺序、错误
 3. 解释器或字节码执行器，跑通现有测试。
 4. 代码生成后端与优化。
 
-自举编译器按版本存放在 `compilers/` 下，当前版本是 v2（`compilers/v2/`，见 `docs/bootstrap.md` 第 3 节；更早的版本只在 git 标签中）。v2 由 ovoc-v1 构建，命令行：
+自举编译器按版本存放在 `compilers/` 下，当前版本是 v3（`compilers/v3/`，一个 ovos 包，见 `docs/bootstrap.md` 第 3 节；更早的版本只在 git 标签中）。命令行：
 
 - `ovoc <file.ovo>`：词法与语法分析（对应 `src/lexer.rs`、`src/parser.rs`），输出 S-表达式 AST 或词法/语法错误。
 - `ovoc check <file.ovo> [包选项]`：再做宏展开、表单解析、模块名字解析与类型检查。诊断写到标准错误，格式与 `ovo check` 一致，出错时退出码为 1。

@@ -11,7 +11,7 @@
 (import "util.ovo" _ *)
 
 (export (fn default-std-dir () string (
-    "compilers/v2/std"
+    "compilers/v3/std"
 )))
 
 ; Options shared by check, expand and build.
@@ -46,7 +46,7 @@
 (fn parse-options ((param command string) (param args (array string))) Options (
     (let packages (Packages (array "std") (array (default-std-dir))))
     (let options
-        (Options command "" "" false "compilers/v2/runtime" "clang-18" packages (array)))
+        (Options command "" "" false "compilers/v3/runtime" "clang-18" packages (array)))
     (let building (= command "build"))
     (let index 0)
     (while (< index (len args))
@@ -163,7 +163,7 @@
 
 ; build: writes an executable linked with the runtime library
 ; <runtime>/libovort.a (built by <runtime>/Makefile; default
-; "compilers/v2/runtime", relative to the working directory), or with
+; "compilers/v3/runtime", relative to the working directory), or with
 ; --emit-llvm just the LLVM IR. --link passes a C source, object or library
 ; implementing external decls to clang.
 (fn run-build ((param options Options)) Unit (

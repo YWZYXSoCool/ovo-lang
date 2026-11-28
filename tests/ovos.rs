@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const CURRENT: &str = "v2";
+const CURRENT: &str = "v3";
 
 /// ovos built once (tests run in parallel) and its scratch directory.
 fn setup() -> Option<(PathBuf, PathBuf)> {
@@ -284,4 +284,58 @@ fn manifest_and_resolution_errors() {
         "{}",
         text(&output.stderr)
     );
+}
+
+/// The compiler is an ovos package: `ovos build` in compilers/v3 produces a
+/// compiler emitting exactly the IR the chain's compiler does.
+#[test]
+fn ovos_builds_the_compiler_package() {
+    let Some((tool, base)) = setup() else {
+        return;
+    };
+    let package = PathBuf::from(format!("compilers/{}", CURRENT));
+    let built = ovos(&tool, &package, &["build"]);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let ovoc = package.join("target/ovoc");
+    let clang = common::clang().unwrap();
+    let chain = common::native_compiler(&clang, CURRENT);
+    let source = common::source(CURRENT);
+    let from_package = base.join("compiler-from-package.ll");
+    let from_chain = base.join("compiler-from-chain.ll");
+    for (compiler, out) in [(&ovoc, &from_package), (&chain, &from_chain)] {
+        let status = Command::new(compiler)
+            .args(["build", &source, "-o"])
+            .arg(out)
+            .arg("--emit-llvm")
+            .status()
+            .expect("cannot run compiler");
+        assert!(status.success());
+    }
+    assert!(
+        fs::read(&from_package).unwrap() == fs::read(&from_chain).unwrap(),
+        "the compiler built by ovos differs from the chain's"
+    );
+}
+
+/// ovos builds itself, given its toolchain package with --pkg.
+#[test]
+fn ovos_builds_itself() {
+    let Some((tool, base)) = setup() else {
+        return;
+    };
+    let toolchain = base.join("toolchain");
+    let built = ovos(
+        &tool,
+        Path::new("ovos"),
+        &[
+            "--pkg",
+            &format!("toolchain={}", toolchain.display()),
+            "build",
+        ],
+    );
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let usage = Command::new("ovos/target/ovos")
+        .output()
+        .expect("cannot run built ovos");
+    assert!(text(&usage.stdout).starts_with("usage: ovos"));
 }

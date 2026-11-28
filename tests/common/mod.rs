@@ -1,9 +1,9 @@
 //! Shared by the tests that exercise the compiler versions.
 //!
-//! The bootstrap chain is seed -> v0 -> v1 -> v2 -> ...: the Rust
+//! The bootstrap chain is seed -> v0 -> v1 -> v2 -> v3 -> ...: the Rust
 //! interpreter runs v0's source to build ovoc-v0, and each later version is
 //! built by the previous version's native compiler (v1 needs `include`, v2
-//! needs modules). Retired versions are no longer in the working tree; their
+//! needs modules). From v3 on a compiler is an ovos package. Retired versions are no longer in the working tree; their
 //! sources come from their git tags (extracted with `git archive`), and they
 //! only serve to build the chain. The per-version test suites run on the
 //! active versions, which live in `compilers/`.
@@ -24,7 +24,12 @@ pub enum Home {
 }
 
 /// Every version in chain order. Add new versions here.
-pub const CHAIN: &[(&str, Home)] = &[("v0", Home::Tag), ("v1", Home::Tag), ("v2", Home::Tree)];
+pub const CHAIN: &[(&str, Home)] = &[
+    ("v0", Home::Tag),
+    ("v1", Home::Tag),
+    ("v2", Home::Tag),
+    ("v3", Home::Tree),
+];
 
 /// All versions in chain order (retired ones included).
 pub fn version_names() -> Vec<&'static str> {
@@ -99,11 +104,16 @@ pub fn file_at(revision: &str, path: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+/// The compiler's entry file: `src/main.ovo` of an ovos package (v3 on),
+/// `compiler.ovo` before.
 pub fn source(version: &str) -> String {
-    version_root(version)
-        .join(format!("compilers/{}/compiler.ovo", version))
-        .to_string_lossy()
-        .to_string()
+    let dir = version_root(version).join(format!("compilers/{}", version));
+    let entry = if dir.join("ovos.ovo").exists() {
+        dir.join("src/main.ovo")
+    } else {
+        dir.join("compiler.ovo")
+    };
+    entry.to_string_lossy().to_string()
 }
 
 pub fn runtime(version: &str) -> String {
@@ -111,6 +121,12 @@ pub fn runtime(version: &str) -> String {
         .join(format!("compilers/{}/runtime", version))
         .to_string_lossy()
         .to_string()
+}
+
+/// `version`'s standard library, if it has one (v1 on).
+pub fn std_dir(version: &str) -> Option<String> {
+    let dir = version_root(version).join(format!("compilers/{}/std", version));
+    dir.exists().then(|| dir.to_string_lossy().to_string())
 }
 
 pub const RUNTIME_SOURCES: &[&str] = &[
@@ -162,10 +178,20 @@ pub fn build_with(builder: Option<&Path>, version: &str, output: &Path, extra: &
         }
         Some(compiler) => Command::new(compiler),
     };
+    // A package compiler (v3 on) imports @std, so it is built against its
+    // own standard library; older builders don't accept --std.
+    let is_package = version_root(version)
+        .join(format!("compilers/{}/ovos.ovo", version))
+        .exists();
+    let std = std_dir(version)
+        .filter(|_| is_package)
+        .map(|dir| vec!["--std".to_string(), dir])
+        .unwrap_or_default();
     let status = command
         .args(["build", &source(version), "-o"])
         .arg(output)
         .args(extra)
+        .args(&std)
         .status()
         .expect("cannot run compiler");
     assert!(

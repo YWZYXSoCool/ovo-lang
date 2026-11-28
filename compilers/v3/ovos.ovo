@@ -1,0 +1,2 @@
+(package (name "ovoc") (version "3.0.0") (main "src/main.ovo"))
+(dependencies)

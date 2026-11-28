@@ -1,6 +1,6 @@
 # 模块（草案，v1）
 
-本文是模块系统的规范草案，自 v1 起实现，当前在 v2 中（`compilers/v2/src/sources.ovo` 负责加载，`compilers/v2/src/modules.ovo` 负责名字解析），确认后并入 `spec.md`。测试见 `tests/modules/`（由 `tests/multifile.rs` 运行，期望输出人工核对）。模块由自举编译器 v1 起支持；Rust 种子解释器不支持（与 `include` 相同，见 spec 14.1）。不使用 `import`、`export` 与 `_` 的程序，其行为与种子完全一致。
+本文是模块系统的规范草案，自 v1 起实现，当前在 v3 中（`compilers/v3/src/sources.ovo` 负责加载，`compilers/v3/src/modules.ovo` 负责名字解析），确认后并入 `spec.md`。测试见 `tests/modules/`（由 `tests/multifile.rs` 运行，期望输出人工核对）。模块由自举编译器 v1 起支持；Rust 种子解释器不支持（与 `include` 相同，见 spec 14.1）。不使用 `import`、`export` 与 `_` 的程序，其行为与种子完全一致。
 
 ## 1. 模块与文件
 
@@ -92,7 +92,7 @@
 - 只有签名、没有函数体，只参与类型检查。`decl` 是保留名，只能出现在顶层或 `export` 中。
 - **与内置函数同名**时，声明绑定到该内置函数：签名必须与内置函数完全一致（否则报 “declaration of builtin 'x' must have type …”），调用它就是调用内置函数。只有类型不随参数变化的内置函数能被声明（`upper`、`split`、`parse-int`、`read-file`、`run-process` 等）；`len`、`contains`、`min`、`max`、`abs`、`sqrt`、`insert`、`remove`、`slice`、`exit` 等暂不能声明。
 - **其他名字**是外部函数，由链接时提供的实现（`build --link <文件>`，可多次）完成。C 符号为去掉模块前缀的短名并把 `-` 换成 `_`（`read-config` → `read_config`）；名字含 `?` 或 `!` 时为编译错误。调用外部函数不压调用栈帧。
-- 参数与返回值按运行时 ABI 对应 C 类型：`int` → `int64_t`，`float` → `double`，`bool` → `bool`，`string` → `OvoStr *`，数组 → `OvoArray *`，结构体与枚举 → 指针，`Unit` 返回 → `void`（见 `compilers/v2/runtime/ovort.h`）。
+- 参数与返回值按运行时 ABI 对应 C 类型：`int` → `int64_t`，`float` → `double`，`bool` → `bool`，`string` → `OvoStr *`，数组 → `OvoArray *`，结构体与枚举 → 指针，`Unit` 返回 → `void`（见 `compilers/v3/runtime/ovort.h`）。
 - `main` 不能是声明。
 - 同一模块中声明与定义同名，按重复定义报错。
 

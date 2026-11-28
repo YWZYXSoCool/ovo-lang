@@ -1,5 +1,6 @@
 ; Rendering diagnostics, source files and include.
 
+(import "@std/paths.ovo" paths)
 (import "surface.ovo" _ *)
 (import "syntax.ovo" _ *)
 (import "util.ovo" _ *)
@@ -157,35 +158,9 @@
 
 ; Resolves "." and ".." segments and repeated separators, without touching
 ; the file system (symbolic links are not followed).
-(export (fn normalize-path ((param path string)) string (
-    (let absolute (starts-with path "/"))
-    (let parts (split path "/"))
-    (let kept (array string) (array))
-    (let index 0)
-    (while (< index (len parts))
-        (let part (at parts index))
-        (if (or (= part "") (= part "."))
-            unit
-            (if (and (= part "..") (> (len kept) 0) (not (= (at kept (- (len kept) 1)) "..")))
-                (remove kept (- (len kept) 1))
-                (if (and (= part "..") absolute) unit (push kept part))))
-        (set index (+ index 1))
-    )
-    (let joined (join kept "/"))
-    (if absolute (+ "/" joined) (if (= joined "") "." joined))
-)))
+(export (fn normalize-path ((param path string)) string ((paths.normalize path))))
 
-(fn directory-of ((param path string)) string (
-    (let items (chars path))
-    (let index (- (len items) 1))
-    (while (>= index 0)
-        (if (= (at items index) "/")
-            (return (if (= index 0) "/" (take-chars path index)))
-            unit)
-        (set index (- index 1))
-    )
-    ""
-))
+(fn directory-of ((param path string)) string ((paths.directory path)))
 
 (fn resolve-include ((param from string) (param target string)) string (
     (if (starts-with target "/") (return (normalize-path target)) unit)

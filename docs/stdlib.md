@@ -1,6 +1,6 @@
 # 标准库（v1）
 
-标准库随编译器版本存放，当前版本 v2 的在 `compilers/v2/std/`（自 v1 起提供）。用 `@std/` 开头的路径导入，例如 `(import "@std/strings.ovo" text)`；`@std/` 指向标准库目录，默认 `compilers/v2/std`（相对当前工作目录），`check` 与 `build` 都可用 `--std <dir>` 指定。其余路径仍相对当前文件。
+标准库随编译器版本存放，当前版本 v3 的在 `compilers/v3/std/`（自 v1 起提供）。用 `@std/` 开头的路径导入，例如 `(import "@std/strings.ovo" text)`；`@std/` 指向标准库目录，默认 `compilers/v3/std`（相对当前工作目录），`check` 与 `build` 都可用 `--std <dir>` 指定。其余路径仍相对当前文件。
 
 内置函数照常全局可用，不必导入。标准库用 `decl`（见 `docs/modules.md` 6.1）把类型固定的内置函数声明为模块导出，因此也可以写成 `text.upper` 等形式，并在其上提供用 ovo 编写的函数。语言目前没有泛型与闭包，所以容器与算法按具体类型提供。
 

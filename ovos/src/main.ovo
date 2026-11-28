@@ -9,7 +9,9 @@
 ;   ovos clean                 remove target/
 ;
 ; Global options: --ovoc <path>, --runtime <dir>, --std <dir> override the
-; toolchain ovos was built with (the @toolchain/ package). The compiler
+; toolchain ovos was built with (the @toolchain/ package); --pkg <name>=<dir>
+; adds a package that is not a manifest dependency (ovos builds itself with
+; --pkg toolchain=...). The compiler
 ; itself knows nothing about packages: ovos reads manifests, resolves
 ; dependencies and hands the compiler one --pkg <name>=<dir>/src per package.
 
@@ -26,12 +28,14 @@
     (field std string)
     (field command string)
     ; arguments after the command (for run: the program's)
-    (field rest (array string))))
+    (field rest (array string))
+    ; --pkg <name>=<dir>: packages that are not manifest dependencies
+    (field extra (array string))))
 
 (fn usage () string (
     (text.join
         (array
-            "usage: ovos [--ovoc <path>] [--runtime <dir>] [--std <dir>] <command>"
+            "usage: ovos [--ovoc <path>] [--runtime <dir>] [--std <dir>] [--pkg <name>=<dir>]... <command>"
             "commands:"
             "  new <name>          create a package"
             "  build               compile the package into target/<name>"
@@ -45,7 +49,7 @@
 
 (fn parse-settings ((param args (array string))) Settings (
     (let settings
-        (Settings (toolchain.ovoc) (toolchain.runtime) (toolchain.std) "" (array)))
+        (Settings (toolchain.ovoc) (toolchain.runtime) (toolchain.std) "" (array) (array)))
     (let index 0)
     (while (< index (len args))
         (let arg (at args index))
@@ -58,6 +62,7 @@
                         (case "--ovoc" (set-field settings ovoc value))
                         (case "--runtime" (set-field settings runtime value))
                         (case "--std" (set-field settings std value))
+                        (case "--pkg" (push (. settings extra) value))
                         (else (die (+ "unknown option " arg "\n" (usage))))
                     )
                     (set index (+ index 1))
@@ -81,6 +86,11 @@
         (let package (at (. resolution packages) index))
         (push flags "--pkg")
         (push flags (+ (. package name) "=" (paths.join-path (. package dir) "src")))
+        (set index (+ index 1)))
+    (set index 0)
+    (while (< index (len (. settings extra)))
+        (push flags "--pkg")
+        (push flags (at (. settings extra) index))
         (set index (+ index 1)))
     flags
 ))

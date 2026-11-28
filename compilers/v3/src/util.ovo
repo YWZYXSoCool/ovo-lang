@@ -1,5 +1,6 @@
 ; Diagnostics state and string helpers shared by every pass.
 
+(import "@std/strings.ovo" text)
 (import "syntax.ovo" _ *)
 
 ; ---------------------------------------------------------------------------
@@ -49,22 +50,15 @@
 ; ---------------------------------------------------------------------------
 
 (export (fn take-chars ((param text string) (param count int)) string (
-    (join (slice (chars text) 0 count) "")
+    (text.substring text 0 count)
 )))
 
 (export (fn drop-chars ((param text string) (param count int)) string (
-    (let items (chars text))
-    (join (slice items count (len items)) "")
+    (text.substring text count (len text))
 )))
 
 (export (fn index-of-char ((param text string) (param ch string)) int (
-    (let items (chars text))
-    (let index 0)
-    (while (< index (len items))
-        (if (= (at items index) ch) (return index) unit)
-        (set index (+ index 1))
-    )
-    -1
+    (text.index-of text ch)
 )))
 
 (export (fn index-of ((param items (array string)) (param item string)) int (
@@ -76,15 +70,9 @@
     -1
 )))
 
-(export (fn ascii-digit? ((param ch string)) bool (
-    (and (= (len ch) 1) (contains "0123456789" ch))
-)))
+(export (fn ascii-digit? ((param ch string)) bool ((text.ascii-digit? ch))))
 
-(export (fn ascii-letter? ((param ch string)) bool (
-    (and
-        (= (len ch) 1)
-        (contains "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ch))
-)))
+(export (fn ascii-letter? ((param ch string)) bool ((text.ascii-letter? ch))))
 
 ; Value of an ASCII hexadecimal digit, or -1.
 (export (fn digit-value ((param ch string)) int (

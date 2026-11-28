@@ -1,0 +1,23 @@
+; Macros the compiler's own modules use (v3 on: v2, which builds v3, expands
+; macros). A module cannot use its own macros, so they live here.
+
+(import "@std/syntax.ovo" _ *)
+
+(export
+    ; (return-if cond value): return `value` from the function when `cond`.
+    (macro return-if ((param cond Syntax) (param value Syntax)) Syntax (
+        (quasi (if (unquote cond) (return (unquote value)) unit))
+    ))
+
+    ; (each-index i limit body...): run `body` with `i` = 0, 1, ... while
+    ; i < limit; `limit` is evaluated before every iteration, as in the
+    ; equivalent hand-written loop, and `i` is local to the loop.
+    (macro each-index ((param index Syntax) (param limit Syntax) (param body (array Syntax))) Syntax (
+        (quasi
+            (do
+                (let (unquote index) 0)
+                (while (< (unquote index) (unquote limit))
+                    (unquote-splice body)
+                    (set (unquote index) (+ (unquote index) 1)))))
+    ))
+)

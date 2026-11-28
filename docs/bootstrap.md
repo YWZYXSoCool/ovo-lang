@@ -53,32 +53,34 @@
 
 ```text
 src/                         Rust 解释器：种子（stage0），永久保留，也是语义基准
-compilers/v2/compiler.ovo    v2：根模块，只含 main 与 import（当前版本，开发中）
-compilers/v2/src/*.ovo       v2 的模块，各自只导出其他模块用到的定义
-compilers/v2/runtime/        v2 的 C 运行时
-compilers/v2/std/            v2 的标准库（docs/stdlib.md）
+compilers/v3/ovos.ovo        v3：编译器是一个 ovos 包（名为 ovoc，当前版本）
+compilers/v3/src/main.ovo    根模块（main）；src/ 下其余文件是各模块
+compilers/v3/runtime/        v3 的 C 运行时
+compilers/v3/std/            v3 的标准库（docs/stdlib.md）
+ovos/                        包管理器 ovos（也是一个 ovos 包，docs/ovos.md）
 ```
 
 | 版本 | 内容 | 由谁构建 | 状态 |
 | --- | --- | --- | --- |
 | v0 | 单文件编译器，后加入 `include` | 种子 | 已废弃，只在 git 标签 `v0` 中 |
 | v1 | v0 用 `include` 拆成多文件；加入模块、`decl`、标准库 | ovoc-v0 | 已废弃，只在 git 标签 `v1` 中 |
-| v2 | v1 改用模块组织（每个文件一个模块，只导出被引用的定义）；加入宏与编译期解释器（`docs/macros.md`） | ovoc-v1 | 当前版本，在 `compilers/v2/` |
+| v2 | v1 改用模块组织（每个文件一个模块，只导出被引用的定义）；加入宏与编译期解释器（`docs/macros.md`）、`expand`、`--pkg` | ovoc-v1 | 已废弃，只在 git 标签 `v2` 中 |
+| v3 | v2 整理为标准的 ovos 包（`ovos.ovo`，入口 `src/main.ovo`），用 `ovos build` 构建；编译器自身导入 `@std/`（字符串、路径）并使用自己的宏（`src/macros.ovo`） | ovoc-v2（经 ovos） | 当前版本，在 `compilers/v3/` |
 
-- **一键构建**：仓库根目录的 `Makefile` 按下述链条从头构建出 `build/bin/ovoc` 与包管理器 `build/bin/ovos`（`docs/ovos.md`）。
-- **自举链**：种子 → v0 → v1 → v2。种子不支持 `include`，v0 不支持模块，所以每一环都只能由前一环构建。
+- **一键构建**：`make` 从头构建：种子 → ovoc-v0 → ovoc-v1 → ovoc-v2（取自标签）→ 由 ovoc-v2 构建的第一阶段 ovos → 第一阶段 ovos 对 `compilers/v3` 执行 `ovos build` 得到 `build/bin/ovoc` → 再用新编译器 `ovos build` 出 `build/bin/ovos`（`ovos` 通过 `--pkg toolchain=…` 得到生成的 `@toolchain/` 包）。约 26 秒。
+- **自举链**：种子 → v0 → v1 → v2 → v3。种子不支持 `include`，v0 不支持模块，所以每一环都只能由前一环构建。自 v3 起编译器是 ovos 包，以 `ovos build` 构建（`tests/ovos.rs` 检查这样构建出的编译器与链上的逐字节相同）。
 - **废弃**：已废弃的版本从工作区删除，只保留同名 git 标签，作为自举链的一环。从头自举时，测试（`tests/common/mod.rs`）用 `git archive` 取出标签中的 `compilers/<版本>/` 到临时目录，沿链依次构建。手工自举同理：
 
 ```text
-git archive v0 compilers/v0 | tar -x -C /tmp/chain
-git archive v1 compilers/v1 | tar -x -C /tmp/chain
+for v in v0 v1 v2; do git archive $v compilers/$v | tar -x -C /tmp/chain; done
 ovo run /tmp/chain/compilers/v0/compiler.ovo build /tmp/chain/compilers/v0/compiler.ovo \
     -o ovoc-v0 --runtime /tmp/chain/compilers/v0/runtime
 ovoc-v0 build /tmp/chain/compilers/v1/compiler.ovo -o ovoc-v1 --runtime /tmp/chain/compilers/v1/runtime
-ovoc-v1 build compilers/v2/compiler.ovo -o ovoc-v2 --runtime compilers/v2/runtime
+ovoc-v1 build /tmp/chain/compilers/v2/compiler.ovo -o ovoc-v2 --runtime /tmp/chain/compilers/v2/runtime
+ovoc-v2 build compilers/v3/src/main.ovo -o ovoc-v3 --runtime compilers/v3/runtime --std compilers/v3/std   # 即 ovos build 所做的
 ```
 
-- **新版本**：把当前版本的目录复制为 `compilers/vN/` 并在其中开发；在 `tests/common/mod.rs` 的 `CHAIN` 中登记。旧版本不再需要时，给它打标签、删除目录，并在 `CHAIN` 中改为 `Home::Tag`。`tests/bootstrap.rs` 检查已废弃版本都有标签且已不在工作区。
+- **新版本**：把当前版本的目录（一个 ovos 包）复制为 `compilers/vN/` 并在其中开发，改 `ovos.ovo` 的版本号和驱动中的默认路径；在 `tests/common/mod.rs` 的 `CHAIN` 中登记。旧版本不再需要时，给它打标签、删除目录，并在 `CHAIN` 中改为 `Home::Tag`。`tests/bootstrap.rs` 检查已废弃版本都有标签且已不在工作区。
 - **检查**：`tests/bootstrap.rs` 对链上每个版本（含已废弃的）检查：能被上一环构建；本机编译器为自身生成的 LLVM IR 与上一环生成的逐字节相同（不动点）；能独立构建并运行示例程序。编译产物差分、多文件程序、诊断对照与运行时测试只对工作区中的版本运行；诊断对照另外让种子解释执行标签 `v0` 中的单文件编译器。
 - **期望输出的版本差异**：多文件测试中，`expected.<版本>.<扩展名>` 表示从该版本起行为有意改变，后续版本沿用它，直到再被覆盖（例如 `expected.v1.stderr`）。
 - **运行时与标准库随版本复制**：生成代码依赖运行时 ABI，每个版本自带运行时与标准库。Unicode 表由工具链生成，工具链升级导致 Unicode 版本变化时 `tests/runtime_unicode.rs` 会报错，用 `OVO_BLESS=1` 重新生成。
@@ -119,7 +121,7 @@ stage3  ovoc2 编译 ovoc.ovo                  → ovoc3
 - **手动构建 ovoc**：
 
 ```text
-ovoc-v1 build compilers/v2/compiler.ovo -o ovoc        # 构建当前版本（ovoc-v1 的来历见 3.0）
+cd compilers/v3 && ovos build                          # 构建当前版本（编译器包）
 ovoc build program.ovo -o program                  # 一步编译并链接
 ovoc build program.ovo -o program.ll --emit-llvm   # 只输出 LLVM IR
 ```
@@ -170,7 +172,7 @@ ovoc build program.ovo -o program.ll --emit-llvm   # 只输出 LLVM IR
 - 数组的通用操作由运行时以“元素大小”为参数实现：`ovo_array_new(elem_size, count)`、`ovo_array_push_slot(arr, elem_size)` 返回新槽位地址，`ovo_array_slot(arr, index, elem_size, line, col)` 做越界检查后返回元素地址。
 - 字符串字面量是全局常量 `{ i64 bytes, i64 chars, [N x i8] }`，末尾多存一个不计入长度的 NUL。
 
-**已定的 ABI**（以 `compilers/v2/runtime/ovort.h` 为准，已用手写原型 `compilers/v2/runtime/tests/prototype/sample.ll` 验证，见 `tests/runtime_prototype.rs`）：
+**已定的 ABI**（以 `compilers/v3/runtime/ovort.h` 为准，已用手写原型 `compilers/v3/runtime/tests/prototype/sample.ll` 验证，见 `tests/runtime_prototype.rs`）：
 
 - **符号**：ovo 函数生成为 `define internal @"ovo.<name>"`，名字加引号，所以 `is-even?` 这类名字可以直接用；显示函数为 `@"show.<T>"`。程序入口是 `void @ovo_entry(ptr args)`，`main` 无参数时 `args` 为 null。
 - **程序描述全局量**（生成代码定义，运行时读取）：源文件表 `@ovo_source_count`、`@ovo_source_paths`、`@ovo_source_texts`、`@ovo_source_lens`（主文件在前，其后是被包含的文件；路径按编译时的写法原样显示，完整源码用于打印出错行和插入符），以及 `@ovo_main_takes_args`。传给运行时的 `line` 在高 32 位携带文件编号。
@@ -198,10 +200,10 @@ ovoc build program.ovo -o program.ll --emit-llvm   # 只输出 LLVM IR
 | 数组越界 | 每次 `at`/`set-at` 都做边界检查 |
 | 调用栈与深度上限 20000 | 运行时维护一个影子帧栈：函数入口压入（函数名、调用位置），出口弹出；报错时按 spec 13.2 打印最近 32 层 |
 | 错误位置 | 编译期把 `文件:行:列` 和出错行文本放进常量池，panic 时传入指针 |
-| 浮点显示 | 必须复现 Rust `f64` 的 `Display`：最短往返表示，且从不使用科学计数法。已实现于 `compilers/v2/runtime/ovo_float.c`：借助 `printf`/`strtod` 逐位数搜索最短往返表示；2 的整数次幂附近检查邻居候选；平局时取较大一侧（glibc 舍入到偶数，Rust 取较大者）。`tests/runtime_float.rs` 对约 26 万个值（含全部 2 的幂及其相邻值、10 的幂、随机位模式）逐位比对 |
+| 浮点显示 | 必须复现 Rust `f64` 的 `Display`：最短往返表示，且从不使用科学计数法。已实现于 `compilers/v3/runtime/ovo_float.c`：借助 `printf`/`strtod` 逐位数搜索最短往返表示；2 的整数次幂附近检查邻居候选；平局时取较大一侧（glibc 舍入到偶数，Rust 取较大者）。`tests/runtime_float.rs` 对约 26 万个值（含全部 2 的幂及其相邻值、10 的幂、随机位模式）逐位比对 |
 | `print` 模板 | 模板不是字面量时在运行时解析；是字面量时编译期预先切分，但错误行为必须与运行时版本一致 |
 | 文件 I/O、`parse-*` | 运行时 C 函数，错误信息措辞与 Rust 版一致 |
-| Unicode（`upper`/`lower`/`trim`/`whitespace?`、嵌套字符串的 `{:?}` 转义） | 已实现于 `compilers/v2/runtime/ovo_string.c`。所需的表 `compilers/v2/runtime/ovo_unicode_data.c` 不取自外部 Unicode 数据，而是由 `tests/runtime_unicode.rs` 遍历全部码点、按 Rust 工具链的实际行为生成，词尾 Σ 规则所需的 Case_Ignorable/Cased 也通过构造字符串探测得到。工具链的 Unicode 版本变化时测试会失败，用 `OVO_BLESS=1` 重新生成 |
+| Unicode（`upper`/`lower`/`trim`/`whitespace?`、嵌套字符串的 `{:?}` 转义） | 已实现于 `compilers/v3/runtime/ovo_string.c`。所需的表 `compilers/v3/runtime/ovo_unicode_data.c` 不取自外部 Unicode 数据，而是由 `tests/runtime_unicode.rs` 遍历全部码点、按 Rust 工具链的实际行为生成，词尾 Σ 规则所需的 Case_Ignorable/Cased 也通过构造字符串探测得到。工具链的 Unicode 版本变化时测试会失败，用 `OVO_BLESS=1` 重新生成 |
 
 运行时库 `libovort` 第一版用 C 编写（约 1–2 千行）。之后可以逐步改用 ovo 编写，但不作为自举前提。
 
@@ -221,7 +223,7 @@ ovoc check <file.ovo>                                                           
 ovoc run   <file.ovo> [args...]   ; 计划：用内置解释器执行，便于差分测试
 ```
 
-`build` 先用 `run-process` 执行 `make -s -C <runtime> CC=<cc>`，由 `<runtime>/Makefile` 按需重建预编译的 `libovort.a`（库已是最新时几毫秒即返回，改过的源文件才会重编）；再写出 `<output>.ll`，执行 `clang -O2 <output>.ll <runtime>/libovort.a -lgc -lm -lpthread -o <output>`，成功后删除 `.ll`。`--emit-llvm` 只写 IR。默认 `--runtime compilers/v2/runtime`、`--std compilers/v2/std`（相对当前工作目录）、`--cc clang-18`（ovo 读不到环境变量，所以用参数指定）。调用前先用 `sh -c 'command -v …'` 确认 clang 与 make 存在，以便给出清楚的报错。库已就绪时构建一个小程序约 0.17 秒。生成的 `.o` 与 `libovort.a` 放在运行时目录中，已加入 `.gitignore`；多个 `build` 同时首次构建运行时库可能互相干扰。
+`build` 先用 `run-process` 执行 `make -s -C <runtime> CC=<cc>`，由 `<runtime>/Makefile` 按需重建预编译的 `libovort.a`（库已是最新时几毫秒即返回，改过的源文件才会重编）；再写出 `<output>.ll`，执行 `clang -O2 <output>.ll <runtime>/libovort.a -lgc -lm -lpthread -o <output>`，成功后删除 `.ll`。`--emit-llvm` 只写 IR。默认 `--runtime compilers/v3/runtime`、`--std compilers/v3/std`（相对当前工作目录；用 ovos 构建时由 ovos 传入）、`--cc clang-18`（ovo 读不到环境变量，所以用参数指定）。调用前先用 `sh -c 'command -v …'` 确认 clang 与 make 存在，以便给出清楚的报错。库已就绪时构建一个小程序约 0.17 秒。生成的 `.o` 与 `libovort.a` 放在运行时目录中，已加入 `.gitignore`；多个 `build` 同时首次构建运行时库可能互相干扰。
 
 ## 6. 编译期解释器与宏
 

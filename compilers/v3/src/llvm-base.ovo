@@ -8,9 +8,9 @@
 
 ; ---------------------------------------------------------------------------
 ; LLVM backend: typed AST -> LLVM IR text, linked against
-; compilers/v2/runtime/libovort.a.
+; compilers/v3/runtime/libovort.a.
 ;
-; The ABI is documented in compilers/v2/runtime/ovort.h and docs/bootstrap.md 5.1. Every
+; The ABI is documented in compilers/v3/runtime/ovort.h and docs/bootstrap.md 5.1. Every
 ; local lives in an entry-block alloca and every value crossing a join point
 ; (if/match results, short-circuit operators) goes through one, so no phi
 ; nodes are needed; LLVM's mem2reg promotes them. An expression of type `!`

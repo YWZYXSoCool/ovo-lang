@@ -5,11 +5,14 @@
 ## 构建
 
 ```text
-make            # Rust 种子 → ovoc-v0、ovoc-v1（取自 git 标签）→ build/bin/ovoc → build/bin/ovos
+make            # Rust 种子 → ovoc-v0、v1、v2（取自 git 标签）→ 第一阶段 ovos
+                # → ovos build compilers/v3 → build/bin/ovoc → ovos build ovos/ → build/bin/ovos
 make clean
 ```
 
-`build/bin/ovos` 通过 `build/toolchain/toolchain.ovo`（由 Makefile 以绝对路径生成，作为 `@toolchain/` 包编进 ovos）找到编译器、运行时与标准库；`--ovoc <path>`、`--runtime <dir>`、`--std <dir>` 可临时覆盖。
+编译器（`compilers/v3`，包名 `ovoc`）与 ovos 自身都是 ovos 包，都用 `ovos build` 构建。ovos 用全局选项 `--pkg toolchain=<dir>` 得到自己的 `@toolchain/` 包：`--pkg <名字>=<目录>` 为构建提供清单之外的包。
+
+`build/bin/ovos` 通过 `build/toolchain/toolchain.ovo`（由 Makefile 以绝对路径生成，作为 `@toolchain/` 包编进 ovos）找到编译器、运行时与标准库；`--ovoc <path>`、`--runtime <dir>`、`--std <dir>` 可临时覆盖，`--pkg <名字>=<目录>` 追加清单之外的包。
 
 ## 分工
 

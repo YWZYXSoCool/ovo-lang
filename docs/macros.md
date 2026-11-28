@@ -1,8 +1,8 @@
 # 宏（v2）
 
-宏自 v2 起由自举编译器支持（Rust 种子与更早版本不支持）。实现：`compilers/v2/src/expand.ovo`（展开）、`compilers/v2/src/eval.ovo`（编译期解释器）、`compilers/v2/src/modules.ovo`（`quasi` 的改写）、`compilers/v2/std/syntax.ovo`（`Syntax` 类型）。测试：`tests/macros/`，由 `tests/multifile.rs` 运行，期望输出人工核对。
+宏自 v2 起由自举编译器支持（Rust 种子与更早版本不支持），当前在 v3 中。实现：`compilers/v3/src/expand.ovo`（展开）、`compilers/v3/src/eval.ovo`（编译期解释器）、`compilers/v3/src/modules.ovo`（`quasi` 的改写）、`compilers/v3/std/syntax.ovo`（`Syntax` 类型）。测试：`tests/macros/`，由 `tests/multifile.rs` 运行，期望输出人工核对。
 
-v2 由 v1 构建而 v1 不认识宏，所以编译器自身的源码要到 v3 才能使用宏。
+v3 由 v2 构建，v2 已认识宏，所以 v3 起编译器自身的源码也使用宏：`compilers/v3/src/macros.ovo` 定义了 `return-if`（条件提前返回）与 `each-index`（下标循环），由 `pretty.ovo` 等模块导入。
 
 ## 1. 定义
 
