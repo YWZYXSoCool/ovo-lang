@@ -715,3 +715,12 @@ fn mutated_programs_match_the_reference() {
         assert_same(&tokens.concat());
     }
 }
+
+#[test]
+fn missing_file_matches_the_cli() {
+    let path = temp_path();
+    let display = path.to_string_lossy().to_string();
+    let error = fs::read_to_string(&path).expect_err("temp file should not exist");
+    let expected = format!("error: cannot read '{}': {}\n", display, error);
+    assert_eq!(selfhost(&display), (expected, 1));
+}

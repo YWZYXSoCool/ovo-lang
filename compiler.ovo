@@ -506,9 +506,11 @@
     (case PLiteral Literal)
 ))
 
+; `ty` is TyNever until the type checker records the expression's type.
 (struct Expr (
     (field kind ExprKind)
     (field span Span)
+    (field ty Ty)
 ))
 
 (struct MatchArm (
@@ -613,7 +615,7 @@
 ))
 
 (fn placeholder-expr ((param span Span)) Expr (
-    (Expr (EUnit) span)
+    (Expr (EUnit) span (TyNever))
 ))
 
 (fn placeholder-type ((param span Span)) TypeX (
@@ -1287,11 +1289,11 @@
                     (case LitInt (value) (EInt value))
                     (case LitFloat (value) (EFloat value))
                 ))
-            (Expr kind span)
+            (Expr kind span (TyNever))
         )
-        (case NodeStr (text) (Expr (EStr text) span))
+        (case NodeStr (text) (Expr (EStr text) span (TyNever)))
         (case NodeList (items)
-            (if (= (len items) 0) (return (Expr (EUnit) span)) unit)
+            (if (= (len items) 0) (return (Expr (EUnit) span (TyNever))) unit)
             (let head-span (. (at items 0) span))
             (let head (atom-name f (at items 0) "an expression form"))
             (if (. f failed) (return (placeholder-expr span)) unit)
@@ -1300,9 +1302,9 @@
     )
 ))
 
-; Builds `(Expr kind span)` from sub-expressions unless an error occurred.
+; Builds `(Expr kind span ...)` from sub-expressions unless an error occurred.
 (fn finish ((param f Fail) (param kind ExprKind) (param span Span)) Expr (
-    (if (. f failed) (placeholder-expr span) (Expr kind span))
+    (if (. f failed) (placeholder-expr span) (Expr kind span (TyNever)))
 ))
 
 (fn build-one ((param f Fail) (param items (array Node)) (param index int)) Expr (
@@ -1398,7 +1400,7 @@
                 unit)
             (if (= (len items) 2)
                 (finish f (EReturn (SomeExpr (build-one f items 1))) span)
-                (Expr (EReturn (NoExpr)) span))
+                (Expr (EReturn (NoExpr)) span (TyNever)))
         )
         (case "fn" (top-level-only f head-span "fn forms are only allowed at top level"))
         (case "struct" (top-level-only f head-span "struct forms are only allowed at top level"))
@@ -1647,7 +1649,7 @@
         (if (. f failed) (return (placeholder-expr span)) unit)
         (set index (+ index 1))
     )
-    (Expr (EMatch scrutinee arms else-branch) span)
+    (Expr (EMatch scrutinee arms else-branch) span (TyNever))
 ))
 
 ; ---------------------------------------------------------------------------
@@ -2456,7 +2458,9 @@
             )
         ))
     (if (bad? cx) (return (TyNever)) unit)
-    (require cx ty want span)
+    (let checked (require cx ty want span))
+    (set-field expr ty checked)
+    checked
 ))
 
 (fn check-bool-operands ((param cx Checker) (param operands (array Expr))) Ty (
@@ -3010,6 +3014,15 @@
 ))
 
 (fn run-check ((param path string)) Unit (
+    ; Matches `ovo check` for a missing file. Other read failures (a
+    ; directory, no permission) still surface as runtime errors, since ovo
+    ; cannot see the OS error text.
+    (if (not (file-exists? path))
+        (do
+            (eprintln "error: cannot read '{}': No such file or directory (os error 2)" path)
+            (exit 1)
+        )
+        unit)
     (let source (read-file path))
     (let f (new-fail))
     (match (tokenize source)

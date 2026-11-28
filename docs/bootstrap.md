@@ -64,7 +64,7 @@ stage3  ovoc2 编译 ovoc.ovo                  → ovoc3
 - 在 `compiler.ovo` 中实现 surface 和 typeck，错误类别、位置、措辞与 Rust 版一致。
 - 新增 `ovoc check <file>` 模式。测试框架把它与 `ovo check` 的输出逐项比对（沿用现有 `selfhost_parser_matches_reference_parser` 的做法）。
 - **验收**：`tests/` 中所有编译期错误用例的输出与 Rust 版一致；`ovoc check ovoc.ovo` 通过。
-- **现状**：`compiler.ovo check <file>` 已实现。`tests/selfhost_check.rs` 覆盖数百个手写用例和 400 轮变异模糊测试（可用 `OVO_FUZZ_SEED`、`OVO_FUZZ_ROUNDS` 加大），诊断输出与退出码和 Rust 版逐字一致；`compiler.ovo` 能检查自身。已知差异：文件读取失败时，ovo 版报运行时错误，Rust 版报 `cannot read`。
+- **现状**：`compiler.ovo check <file>` 已实现。`tests/selfhost_check.rs` 覆盖数百个手写用例和 400 轮变异模糊测试（可用 `OVO_FUZZ_SEED`、`OVO_FUZZ_ROUNDS` 加大），诊断输出与退出码和 Rust 版逐字一致；`compiler.ovo` 能检查自身。已知差异：文件不存在时两者一致；路径是目录或没有读权限时，ovo 版报运行时错误，Rust 版报 `cannot read`（ovo 拿不到操作系统的错误文本）。
 
 ### 阶段 B：LLVM 后端与运行时
 
@@ -142,7 +142,7 @@ stage3  ovoc2 编译 ovoc.ovo                  → ovoc3
 | 数组越界 | 每次 `at`/`set-at` 都做边界检查 |
 | 调用栈与深度上限 20000 | 运行时维护一个影子帧栈：函数入口压入（函数名、调用位置），出口弹出；报错时按 spec 13.2 打印最近 32 层 |
 | 错误位置 | 编译期把 `文件:行:列` 和出错行文本放进常量池，panic 时传入指针 |
-| 浮点显示 | 必须复现 Rust `f64` 的 `Display`：最短往返表示，且从不使用科学计数法。运行时内置 Ryu 风格算法，并用大量随机数与 Rust 输出做比对，这是一个已知风险点 |
+| 浮点显示 | 必须复现 Rust `f64` 的 `Display`：最短往返表示，且从不使用科学计数法。已实现于 `runtime/ovo_float.c`：借助 `printf`/`strtod` 逐位数搜索最短往返表示；2 的整数次幂附近检查邻居候选；平局时取较大一侧（glibc 舍入到偶数，Rust 取较大者）。`tests/runtime_float.rs` 对约 26 万个值（含全部 2 的幂及其相邻值、10 的幂、随机位模式）逐位比对 |
 | `print` 模板 | 模板不是字面量时在运行时解析；是字面量时编译期预先切分，但错误行为必须与运行时版本一致 |
 | 文件 I/O、`parse-*` | 运行时 C 函数，错误信息措辞与 Rust 版一致 |
 
@@ -208,8 +208,8 @@ stage0 的 Rust 解释器**不实现宏**。为此约定：**ovoc 自身的源�
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| stage0 解释器太慢 | 每次构建 stage1 都要几分钟甚至更久 | 先测量；优化 Rust 解释器；stage1 产物缓存进 CI |
-| 浮点显示与 Rust 不一致 | 差分测试失败 | 移植 Ryu，大量对拍 |
+| stage0 解释器太慢 | 每次构建 stage1 都要几分钟甚至更久 | 已测量：发布构建下，stage0 运行 ovo 版前端检查约 3100 行的 `compiler.ovo` 用时 1.3 秒，暂不构成瓶颈；后端加入后再测 |
+| 浮点显示与 Rust 不一致 | 差分测试失败 | 已实现并对拍，见 5.3；依赖 C 库 `printf` 精确舍入（glibc 满足） |
 | LLVM 版本差异 | `.ll` 无法被新版本解析 | 固定最低版本，只使用稳定的 IR 子集 |
 | Boehm GC 保守扫描 | 偶发内存滞留 | 编译器场景可以接受；长期迁移到精确 GC |
 | 单文件规模膨胀 | 难以维护 | 尽早引入 `include` |
@@ -227,4 +227,5 @@ stage0 的 Rust 解释器**不实现宏**。为此约定：**ovoc 自身的源�
 2. ~~把 `compiler.ovo` 拆分为多个文件~~：依赖 `include`，暂缓。
 3. 把测试用例抽取为 `tests/cases/`，搭建差分测试框架。
 4. ~~在 ovo 中实现 surface 和 typeck（阶段 A）~~：已完成。
-5. 安装 LLVM 和 clang，编写 `libovort` 原型，手写几个 `.ll` 验证值表示与调用约定。
+5. 安装 LLVM 和 clang（进行中：clang-18 来自 apt.llvm.org），编写 `libovort` 原型（浮点显示已完成），手写几个 `.ll` 验证值表示与调用约定。
+6. typeck 已把每个表达式的类型写回 AST（`Expr` 的 `ty` 字段），供 lower 使用；未被检查的不可达表达式保留 `TyNever`。
