@@ -1,0 +1,12 @@
+
+(fn classify ((param n int)) string (
+    (if (< n 0) (return "negative") unit)
+    (if (= n 0) (return "zero") unit)
+    "positive"
+))
+
+(fn main () Unit (
+    (println "{}" (classify -3))
+    (println "{}" (classify 0))
+    (println "{}" (classify 7))
+))

@@ -1,0 +1,3 @@
+tests/cases/enum-definitions-are-unique-3.ovo:2:16: error: 'min' is reserved and cannot be used as a variant name
+(enum A ((case min)))
+               ^

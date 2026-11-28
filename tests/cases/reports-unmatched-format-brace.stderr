@@ -1,0 +1,4 @@
+tests/cases/reports-unmatched-format-brace.ovo:1:19: runtime error: unmatched '{' in format string; use '{{' for a literal brace
+(fn main () Unit ((println "{" 1)))
+                  ^
+  in function 'main'

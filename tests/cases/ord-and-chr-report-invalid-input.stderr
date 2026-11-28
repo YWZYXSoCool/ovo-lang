@@ -1,0 +1,4 @@
+tests/cases/ord-and-chr-report-invalid-input.ovo:1:19: runtime error: ord expects a single-character string, found 2 character(s)
+(fn main () Unit ((ord "ab")))
+                  ^
+  in function 'main'

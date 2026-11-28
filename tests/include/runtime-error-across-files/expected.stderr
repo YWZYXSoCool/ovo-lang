@@ -1,0 +1,5 @@
+tests/include/runtime-error-across-files/lib/pick.ovo:2:5: runtime error: array index 7 is out of bounds (length 3)
+    (at items index)
+    ^
+  in function 'pick' (called at tests/include/runtime-error-across-files/main.ovo:5:19)
+  in function 'main'

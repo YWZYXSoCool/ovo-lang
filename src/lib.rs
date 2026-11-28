@@ -32,7 +32,9 @@ pub fn check_source(source: &str) -> Result<(), error::Error> {
     compile_source(source).map(|_| ())
 }
 
-pub fn run_source(source: &str, out: &mut (dyn Write + Send)) -> Result<(), RunError> {
+/// Every `run_source*` function returns the program's exit status: 0 when
+/// `main` returns normally, or the code passed to `exit`.
+pub fn run_source(source: &str, out: &mut (dyn Write + Send)) -> Result<i32, RunError> {
     run_source_with_limit(source, out, DEFAULT_DEPTH_LIMIT)
 }
 
@@ -40,7 +42,7 @@ pub fn run_source_with_args(
     source: &str,
     out: &mut (dyn Write + Send),
     args: &[String],
-) -> Result<(), RunError> {
+) -> Result<i32, RunError> {
     run_source_with_limit_and_args(source, out, DEFAULT_DEPTH_LIMIT, args)
 }
 
@@ -48,27 +50,38 @@ pub fn run_source_with_limit(
     source: &str,
     out: &mut (dyn Write + Send),
     depth_limit: usize,
-) -> Result<(), RunError> {
+) -> Result<i32, RunError> {
     run_source_with_limit_and_args(source, out, depth_limit, &[])
 }
 
+/// Like `run_source_with_io`, writing `eprint`/`eprintln` output to the
+/// process's standard error.
 pub fn run_source_with_limit_and_args(
     source: &str,
     out: &mut (dyn Write + Send),
     depth_limit: usize,
     args: &[String],
-) -> Result<(), RunError> {
+) -> Result<i32, RunError> {
+    run_source_with_io(source, out, &mut std::io::stderr(), depth_limit, args)
+}
+
+pub fn run_source_with_io(
+    source: &str,
+    out: &mut (dyn Write + Send),
+    err: &mut (dyn Write + Send),
+    depth_limit: usize,
+    args: &[String],
+) -> Result<i32, RunError> {
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .stack_size(EVAL_STACK_SIZE)
             .spawn_scoped(scope, || {
                 let program = compile_source(source).map_err(RunError::Compile)?;
-                interp::run(&program, out, depth_limit, args).map_err(RunError::Runtime)
+                interp::run(&program, out, err, depth_limit, args).map_err(RunError::Runtime)
             });
         match handle {
             Ok(handle) => match handle.join() {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(error),
+                Ok(result) => result,
                 Err(_) => Err(RunError::Runtime(error::RuntimeError::anywhere(
                     "interpreter panicked",
                 ))),

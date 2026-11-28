@@ -1,0 +1,12 @@
+(struct Point ((field x int) (field y int)))
+
+(fn distance-squared ((param p Point)) int (
+    (+ (* (. p x) (. p x)) (* (. p y) (. p y)))
+))
+
+(fn main () Unit (
+    (let p (Point 3 4))
+    (set-field p x 6)
+    (println "{}" (distance-squared p))
+    (println "{}" p)
+))

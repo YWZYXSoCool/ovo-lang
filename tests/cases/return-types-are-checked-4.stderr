@@ -1,0 +1,3 @@
+tests/cases/return-types-are-checked-4.ovo:1:15: error: return expects (return) or (return expression)
+(fn f () int ((return 1 2))) (fn main () Unit ())
+              ^

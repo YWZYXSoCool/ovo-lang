@@ -1,0 +1,20 @@
+
+(fn side ((param tag string)) int (
+    (println "side {}" tag)
+    1
+))
+
+(fn early () int (
+    (return 5)
+    (side "after-return")
+    9
+))
+
+(fn early-arg () int (
+    (+ (return 7) (side "no"))
+))
+
+(fn main () Unit (
+    (println "{}" (early))
+    (println "{}" (early-arg))
+))

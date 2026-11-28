@@ -1,0 +1,11 @@
+(fn main () Unit (
+    (let path "target/ovo-case-file-io.txt")
+    (write-file path "first\r\nsecond\n")
+    (append-file path "third")
+    (println "{}" (file-exists? path))
+    (println "{}" (read-lines path))
+    (println "{}" (len (read-file path)))
+    (remove-file path)
+    (println "{} {}" (file-exists? path) (file-exists? "target"))
+    (read-file path)
+))

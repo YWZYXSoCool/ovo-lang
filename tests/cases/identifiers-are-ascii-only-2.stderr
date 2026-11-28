@@ -1,0 +1,3 @@
+tests/cases/identifiers-are-ascii-only-2.ovo:1:24: error: variable name '变量' must start with an ASCII letter or underscore
+(fn main () Unit ((let 变量 1)))
+                       ^

@@ -1,0 +1,4 @@
+tests/cases/file-io-round-trip.ovo:10:5: runtime error: cannot read file 'target/ovo-case-file-io.txt': No such file or directory (os error 2)
+    (read-file path)
+    ^
+  in function 'main'

@@ -1,0 +1,10 @@
+
+(fn main () Unit (
+    (let numbers (array 1 2 3))
+    (push numbers 4)
+    (set-at numbers 0 10)
+    (let alias numbers)
+    (push alias 5)
+    (println "{}" (at numbers 0))
+    (println "{}" (len numbers))
+))

@@ -1,0 +1,1 @@
+tests/cases/reports-missing-main.ovo: error: missing entry function 'main'

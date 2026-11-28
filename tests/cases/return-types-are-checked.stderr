@@ -1,0 +1,3 @@
+tests/cases/return-types-are-checked.ovo:1:15: error: type mismatch: expected int, found Unit
+(fn f () int ((return))) (fn main () Unit ())
+              ^

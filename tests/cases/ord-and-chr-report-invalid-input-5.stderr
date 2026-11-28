@@ -1,0 +1,3 @@
+tests/cases/ord-and-chr-report-invalid-input-5.ovo:1:24: error: type mismatch: expected int, found string
+(fn main () Unit ((chr "a")))
+                       ^

@@ -1,0 +1,4 @@
+
+(enum A ((case X)))
+(enum B ((case X)))
+(fn main () Unit ())

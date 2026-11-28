@@ -1,0 +1,3 @@
+(include "lib/shapes.ovo")
+
+(fn twice ((param n int)) int ((* 2 n)))

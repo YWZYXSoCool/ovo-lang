@@ -1,0 +1,9 @@
+
+(struct Point ((field x int) (field y int)))
+
+(fn main () Unit (
+    (let point (Point 3 4))
+    (set-field point x 5)
+    (println "{} {}" (. point x) (. point y))
+    (println "{}" (Point 1 2))
+))

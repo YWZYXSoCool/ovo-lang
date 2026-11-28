@@ -1,0 +1,3 @@
+tests/cases/rejects-invalid-number-literals.ovo:1:33: error: invalid number literal '0xGG'
+(fn main () Unit ((println "{}" 0xGG)))
+                                ^

@@ -1,0 +1,3 @@
+tests/cases/literal-match-errors-are-reported-6.ovo:1:33: error: match scrutinee must be an enum or primitive value, found (array int)
+(fn main () Unit ((println "{}" (match (array 1) (else () 2)))))
+                                ^

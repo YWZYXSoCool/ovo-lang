@@ -1,0 +1,3 @@
+tests/cases/literal-match-errors-are-reported-5.ovo:3:28: error: cannot match enum variant 'A' against int
+(fn main () Unit ((match 1 (case A ()) (else () unit))))
+                           ^

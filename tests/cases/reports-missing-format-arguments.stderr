@@ -1,0 +1,4 @@
+tests/cases/reports-missing-format-arguments.ovo:1:19: runtime error: not enough arguments for format string: placeholder 2 has no argument
+(fn main () Unit ((println "{} {}" 1)))
+                  ^
+  in function 'main'

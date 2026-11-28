@@ -1,0 +1,3 @@
+tests/cases/enum-errors-are-reported-5.ovo:3:33: error: variant 'A' expects 0 payload value(s), found 1
+(fn main () Unit ((println "{}" (A 1))))
+                                ^

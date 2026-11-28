@@ -1,0 +1,7 @@
+
+(fn main () Unit (
+    (println "{}" 9223372036854775807)
+    (println "{}" -9223372036854775808)
+    (println "{}" 0x7FFF_FFFF_FFFF_FFFF)
+    (println "{}" -0x8000_0000_0000_0000)
+))

@@ -1,0 +1,3 @@
+tests/cases/enum-errors-are-reported-2.ovo:3:30: error: enum 'E' has no variant 'Missing'
+(fn main () Unit ((match (A) (case Missing () unit))))
+                             ^

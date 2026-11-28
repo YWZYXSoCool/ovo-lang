@@ -1,0 +1,10 @@
+; Shapes and helpers live in other files; util.ovo is reached three ways.
+(include "lib/shapes.ovo")
+(include "util.ovo")
+(include "./lib/../util.ovo")
+
+(fn main () Unit (
+    (println "{}" (describe (Circle 2)))
+    (println "{}" (describe (Square 3)))
+    (println "{}" (twice 21))
+))

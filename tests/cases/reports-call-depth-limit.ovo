@@ -1,0 +1,3 @@
+
+(fn down ((param n int)) int ((if (= n 0) 0 (down (- n 1)))))
+(fn main () Unit ((println "{}" (down 25000))))

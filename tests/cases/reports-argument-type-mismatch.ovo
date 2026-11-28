@@ -1,0 +1,3 @@
+
+(fn greet ((param name string)) Unit ((println "{}" name)))
+(fn main () Unit ((greet 42)))

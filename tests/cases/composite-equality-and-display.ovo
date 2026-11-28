@@ -1,0 +1,10 @@
+
+(struct Pair ((field a int) (field b string)))
+
+(fn main () Unit (
+    (let p (Pair 1 "x"))
+    (let q (Pair 1 "x"))
+    (println "{}" (= p q))
+    (println "{}" (= (array "a" "b") (array "a" "b")))
+    (println "{}" (array "a" "b"))
+))

@@ -1,0 +1,3 @@
+tests/cases/rejects-invalid-number-literals-5.ovo:1:33: error: invalid number literal '0o8'
+(fn main () Unit ((println "{}" 0o8)))
+                                ^

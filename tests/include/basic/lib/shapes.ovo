@@ -1,0 +1,13 @@
+(include "../util.ovo")
+
+(enum Shape ((case Circle int) (case Square int)))
+
+(fn area ((param s Shape)) int (
+    (match s
+        (case Circle (r) (* 3 r r))
+        (case Square (side) (* side side)))
+))
+
+(fn describe ((param s Shape)) string (
+    (+ (str s) " area " (str (area s)) " doubled " (str (twice (area s))))
+))

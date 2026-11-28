@@ -1,0 +1,9 @@
+
+(fn side () bool (
+    (do (print "side") true)
+))
+
+(fn main () Unit (
+    (println "{}" (and false (side)))
+    (println "{}" (or true (side)))
+))

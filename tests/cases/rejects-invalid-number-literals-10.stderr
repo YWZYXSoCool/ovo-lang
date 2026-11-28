@@ -1,0 +1,3 @@
+tests/cases/rejects-invalid-number-literals-10.ovo:1:33: error: integer literal '9223372036854775808' is out of range
+(fn main () Unit ((println "{}" 9223372036854775808)))
+                                ^

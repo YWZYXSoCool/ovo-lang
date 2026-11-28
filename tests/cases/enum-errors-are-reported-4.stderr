@@ -1,0 +1,3 @@
+tests/cases/enum-errors-are-reported-4.ovo:3:30: error: variant 'A' expects 0 binding(s), found 2
+(fn main () Unit ((match (A) (case A (x y) unit))))
+                             ^

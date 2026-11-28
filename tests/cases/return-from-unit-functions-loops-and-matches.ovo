@@ -1,0 +1,31 @@
+
+(enum Flag ((case Stop) (case Go)))
+
+(fn find ((param target int)) int (
+    (let index 0)
+    (while (< index 10)
+        (if (= index target) (return (* index 2)) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn stop ((param value int)) Unit (
+    (if (> value 0) (return) unit)
+    (println "kept {}" value)
+))
+
+(fn select ((param flag Flag)) int (
+    (match flag
+        (case Stop () (return 10))
+        (case Go () 20))
+))
+
+(fn main () Unit (
+    (println "{}" (find 4))
+    (println "{}" (find 20))
+    (stop 5)
+    (stop 0)
+    (println "{}" (select (Stop)))
+    (println "{}" (select (Go)))
+))

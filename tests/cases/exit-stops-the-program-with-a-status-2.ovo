@@ -1,0 +1,1 @@
+(fn main () Unit ((exit 0) (println "x")))

@@ -50,8 +50,9 @@
 
 标识符用于变量、参数、函数、结构体、枚举、变体与字段名，要求：
 
-- 首字符为字母或下划线；
-- 其余字符为字母、数字、`_`、`-`、`?`、`!`；
+- 首字符为 ASCII 字母（`a`–`z`、`A`–`Z`）或下划线；
+- 其余字符为 ASCII 字母、ASCII 数字（`0`–`9`）、`_`、`-`、`?`、`!`；
+- 非 ASCII 字符（如 `变量`、`café`）不能出现在标识符中；字符串字面量与注释不受此限制；
 - 不是字面量形态；
 - 不是保留名。
 
@@ -59,7 +60,7 @@
 
 以下名称不能作为变量、参数、函数、结构体或字段的定义名：
 
-- 特殊形式：`fn`、`struct`、`enum`、`match`、`case`、`else`、`return`、`let`、`set`、`if`、`while`、`do`、`and`、`or`、`not`、`.`、`set-field`、`array`、`at`、`set-at`、`push`、`len`、`str`、`print`、`println`、`param`、`field`
+- 特殊形式：`fn`、`struct`、`enum`、`match`、`case`、`else`、`return`、`let`、`set`、`if`、`while`、`do`、`and`、`or`、`not`、`.`、`set-field`、`array`、`at`、`set-at`、`push`、`len`、`str`、`print`、`println`、`eprint`、`eprintln`、`param`、`field`
 - 内置函数名：第 11 节列出的所有名称
 - 运算符：`+`、`-`、`*`、`/`、`%`、`=`、`!=`、`<>`、`<`、`<=`、`>`、`>=`
 - 字面量名：`true`、`false`、`unit`
@@ -423,18 +424,22 @@ parameter := (param name type)
 
 内置名称不能被用户定义遮蔽。
 
-### 11.1 `print` 与 `println`
+### 11.1 `print`、`println`、`eprint` 与 `eprintln`
 
 ```text
 (print template argument...)
 (println template argument...)
+(eprint template argument...)
+(eprintln template argument...)
 ```
 
 - 第一个参数必须是 `string`。
 - 模板中 `{}` 按顺序替换为后续参数；`{{` 表示字面 `{`，`}}` 表示字面 `}`。
 - 占位符数量必须等于参数数量，否则为运行时错误；不匹配的单个花括号也是运行时错误。
 - `print` 不追加换行，`println` 追加一个换行。
-- 两者都返回 `Unit`。
+- `print` / `println` 写标准输出，`eprint` / `eprintln` 写标准错误；`eprint` 与 `eprintln` 的换行规则与前两者相同。
+- 写标准错误之前先刷新标准输出，因此两路输出的先后顺序与程序执行顺序一致。
+- 四者都返回 `Unit`。
 
 ### 11.2 `str`
 
@@ -522,6 +527,37 @@ parameter := (param name type)
 - `path` 与 `text` 均为 `string`；路径按宿主操作系统规则解释，相对路径相对于解释器当前工作目录。
 - 读取要求文件内容为合法 UTF-8；所有 I/O 失败（文件不存在、权限不足等）均为运行时错误。
 
+### 11.9 字符与字节
+
+| 形式 | 类型 | 说明 |
+| --- | --- | --- |
+| `(bytes s)` | `string` → `(array int)` | `s` 的 UTF-8 编码字节，每个元素在 `0..=255` |
+| `(ord s)` | `string` → `int` | `s` 必须恰好是一个字符，返回其 Unicode 码点 |
+| `(chr n)` | `int` → `string` | 返回码点 `n` 对应的单字符字符串 |
+
+- `ord` 的参数不是恰好一个字符时为运行时错误。
+- `chr` 的参数不是 Unicode 标量值（负数、大于 `0x10FFFF` 或位于代理区 `0xD800..=0xDFFF`）时为运行时错误。
+- “字符”与 `len`、`chars` 使用同一计数单位。
+
+### 11.10 进程
+
+```text
+(exit status)
+```
+
+- `status` 为 `int`，必须在 `0..=255` 之间，否则为运行时错误。
+- 立即结束整个程序（不只是当前函数），先刷新标准输出与标准错误，再以 `status` 作为进程退出码。
+- 与 `return` 相同，`exit` 永不产生值，可出现在任意期望类型的上下文中，例如 `(if bad (exit 1) value)`。
+
+```text
+(run-process program args)
+```
+
+- `program` 为 `string`，`args` 为 `(array string)`，返回 `int`。
+- 按 `PATH` 查找 `program` 并以 `args` 为参数运行，等待其结束，返回其退出码；被信号终止时返回 128 加信号编号。
+- 子进程继承本程序的标准输入、标准输出与标准错误。启动前先刷新本程序的标准输出与标准错误，因此输出顺序与执行顺序一致。通过库接口运行时，子进程写的是宿主进程的标准输出，而不是传入的输出缓冲。
+- 程序无法启动（不存在、无执行权限等）时为运行时错误。
+
 ## 12. 显示规则
 
 | 值 | 显示形式 |
@@ -569,13 +605,14 @@ parameter := (param name type)
 运行时错误同样带位置，并附带由内向外排列的函数调用栈，最多显示最近的 32 层，其余层数折叠为一条省略信息。
 
 - 库接口与 `ovo` 命令行的默认调用深度上限均为 20000；求值在 256 MB 栈的独立线程中执行，避免调用方主线程栈过小。
-- 需要不同上限时可使用 `run_source_with_limit`。
+- 需要不同上限时可使用 `run_source_with_limit`；需要分别捕获标准输出与标准错误时使用 `run_source_with_io`。所有 `run_source*` 接口在程序正常结束时返回退出码。
 - 解析器的表达式嵌套上限为 1000 层，超过即报编译错误，避免递归下降耗尽栈空间。
 
 ### 13.3 退出码
 
 - `0`：成功。
 - `1`：编译错误、运行时错误、文件读取失败。
+- 程序调用 `(exit status)` 时为 `status`。
 - `2`：命令行参数错误。
 
 ## 14. 命令行
@@ -589,7 +626,21 @@ ovo --version
 
 `run` 中 `<file.ovo>` 之后的参数作为 `main` 的参数数组；`check` 不接受额外参数。
 
-## 15. 当前限制与后续扩展
+## 14.1 编译器扩展：`include`（种子解释器不支持）
+
+自举编译器（自 v0 起）支持在顶层包含其他源文件；Rust 参考解释器（种子）不支持，`ovo run` / `ovo check` 遇到它会报“unknown top-level form 'include'”。这是本规范中唯一不以种子为行为基准的特性。
+
+```text
+(include "path.ovo")
+```
+
+- 只能出现在顶层，参数必须是一个字符串字面量，否则为编译错误；写在函数体内的 `include` 按普通调用处理（未定义）。`include` 不是保留名。
+- 路径相对于写 `include` 的文件所在目录；以 `/` 开头为绝对路径。路径只做文本规范化（处理 `.`、`..` 与重复的 `/`），不解析符号链接。
+- 被包含文件的顶层表单按顺序插入 `include` 所在位置。同一个文件（按规范化后的路径）至多读入一次，因此重复包含与循环包含都无害；主文件同样计入。
+- 被包含文件不存在时为编译错误，位置在路径字符串处。
+- 编译错误与运行时错误都按所在文件显示路径、行列和出错行；运行时错误的调用栈中，每一层的调用位置也带各自的文件。
+
+
 
 第一版刻意保持小：
 
@@ -616,4 +667,10 @@ Rust 解释器负责定义可观察行为：类型检查、求值顺序、错误
 3. 解释器或字节码执行器，跑通现有测试。
 4. 代码生成后端与优化。
 
-当前 `compiler.ovo` 已实现与 `src/lexer.rs`、`src/parser.rs` 对应的词法与语法分析，输出 S-表达式 AST 或词法/语法错误，并由测试与参考实现逐项对照验证。
+自举编译器按版本存放在 `compilers/` 下，见 `docs/bootstrap.md` 第 3 节。当前版本 v0（`compilers/v0/compiler.ovo`，单文件）已实现完整前端与 LLVM 后端：
+
+- `ovo run compilers/v0/compiler.ovo <file.ovo>`：词法与语法分析（对应 `src/lexer.rs`、`src/parser.rs`），输出 S-表达式 AST 或词法/语法错误。
+- `ovo run compilers/v0/compiler.ovo check <file.ovo>`：再做表单解析与类型检查（对应 `src/surface.rs`、`src/typeck.rs`）。诊断写到标准错误，格式与 `ovo check` 一致，出错时退出码为 1。
+- `ovo run compilers/v0/compiler.ovo build <file.ovo> -o <output>`：检查通过后生成 LLVM IR，并调用 clang（默认 `clang-18`，可用 `--cc` 指定）与 `compilers/v0/runtime/`（可用 `--runtime` 指定）中的 C 运行时链接成可执行文件，其行为与 `ovo run` 一致；加 `--emit-llvm` 时只输出 LLVM IR。v0 已能编译自身并达到不动点，见 `docs/bootstrap.md`。
+
+`tests/selfhost_check.rs` 用手写用例和确定性的变异模糊测试逐字比对两者的诊断输出与退出码。

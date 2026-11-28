@@ -1,0 +1,13 @@
+
+(fn main () Unit (
+    (let numbers (array 1 2 3))
+    (insert numbers 1 9)
+    (println "{}" numbers)
+    (remove numbers 0)
+    (println "{}" numbers)
+    (let sliced (slice numbers 0 1))
+    (println "{}" sliced)
+    (push numbers 7)
+    (println "{}" sliced)
+    (println "{}" (slice numbers 1 3))
+))

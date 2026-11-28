@@ -1,0 +1,3 @@
+tests/cases/builtin-arity-and-types-are-checked.ovo:1:33: error: min expects at least 2 argument(s), found 1
+(fn main () Unit ((println "{}" (min 1))))
+                                ^

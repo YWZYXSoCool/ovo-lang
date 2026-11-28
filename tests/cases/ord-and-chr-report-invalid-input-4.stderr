@@ -1,0 +1,4 @@
+tests/cases/ord-and-chr-report-invalid-input-4.ovo:1:19: runtime error: chr expects a Unicode scalar value, found -1
+(fn main () Unit ((chr -1)))
+                  ^
+  in function 'main'

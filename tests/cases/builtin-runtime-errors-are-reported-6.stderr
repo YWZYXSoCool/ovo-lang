@@ -1,0 +1,4 @@
+tests/cases/builtin-runtime-errors-are-reported-6.ovo:1:33: runtime error: integer overflow
+(fn main () Unit ((println "{}" (abs -9223372036854775808))))
+                                ^
+  in function 'main'

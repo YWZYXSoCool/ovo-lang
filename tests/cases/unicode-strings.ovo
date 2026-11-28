@@ -1,0 +1,8 @@
+(fn main () Unit (
+    (println "{}|{}" (upper "straße ǆ ﬁ") (lower "ΌΣΟΣ Σ ΑΣ.Β İ"))
+    (println "[{}] {} {} {}" (trim "\t é \n") (whitespace? " \t") (whitespace? "") (whitespace? " a"))
+    (println "{}" (array "tab\t" "quote\"" "back\\" "nul?" "é  ​" "\r"))
+    (println "{} {} {}" (chars "aé😀") (bytes "é") (len "aé😀"))
+    (println "{} {}" (split "a,,b," ",") (join (array "x" "y" "z") "--"))
+    (println "{} {} {}" (replace "aaa" "aa" "b") (contains "abc" "") (starts-with "abc" "ab"))
+))

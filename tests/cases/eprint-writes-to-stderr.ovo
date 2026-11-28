@@ -1,0 +1,7 @@
+
+(fn main () Unit (
+    (print "a")
+    (eprint "b{}" 1)
+    (println "c")
+    (eprintln "d {{}}")
+))

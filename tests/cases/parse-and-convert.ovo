@@ -1,0 +1,8 @@
+(fn main () Unit (
+    (println "{} {} {} {}" (parse-int "42") (parse-int "-0") (parse-int "+7") (parse-int "-9223372036854775808"))
+    (println "{} {} {} {}" (parse-float "1.") (parse-float ".5") (parse-float "-2.5e-3") (parse-float "1E+2"))
+    (println "{} {} {} {}" (parse-float "inf") (parse-float "-Infinity") (parse-float "NaN") (parse-float "1e400"))
+    (println "{} {} {}" (to-int 3.99) (to-int -3.99) (to-float 9007199254740993))
+    (println "{} {}" (to-int -9223372036854775808.0) (sqrt 2))
+    (parse-int "9223372036854775808")
+))

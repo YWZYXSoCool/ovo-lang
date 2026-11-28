@@ -1,0 +1,3 @@
+tests/cases/literal-match-errors-are-reported-2.ovo:1:42: error: case literal type mismatch: expected int, found string
+(fn main () Unit ((println "{}" (match 1 (case "x" 2) (else () 3)))))
+                                         ^

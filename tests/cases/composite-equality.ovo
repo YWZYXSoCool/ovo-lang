@@ -1,0 +1,16 @@
+(struct P ((field x int) (field tag string)))
+(enum E ((case A int) (case B P (array int)) (case C)))
+
+(fn main () Unit (
+    (println "{} {}" (= (P 1 "a") (P 1 "a")) (= (P 1 "a") (P 1 "b")))
+    (println "{} {}" (= (array 1 2) (array 1 2)) (!= (array 1 2) (array 1)))
+    (println "{} {} {}" (= (B (P 1 "a") (array 3)) (B (P 1 "a") (array 3))) (= (A 1) (C)) (= (C) (C)))
+    (println "{} {}" (contains (array (C) (A 2)) (A 2)) (contains (array (array 1)) (array 2)))
+    (println "{}" (B (P 7 "q\"") (array)))
+    (let shared (array 1))
+    (let holder (P 1 "h"))
+    (let e (B holder shared))
+    (push shared 2)
+    (set-field holder x 9)
+    (println "{}" e)
+))

@@ -1,0 +1,8 @@
+
+(fn fact ((param n int)) int ((if (<= n 1) 1 (* n (fact (- n 1))))))
+(fn is-even ((param n int)) bool ((if (= n 0) true (is-odd (- n 1)))))
+(fn is-odd ((param n int)) bool ((if (= n 0) false (is-even (- n 1)))))
+(fn main () Unit (
+    (println "{}" (fact 6))
+    (println "{}" (is-even 10))
+))

@@ -29,6 +29,8 @@ const KEYWORDS: &[&str] = &[
     "str",
     "print",
     "println",
+    "eprint",
+    "eprintln",
     "param",
     "field",
 ];
@@ -257,17 +259,17 @@ fn validate_name(name: &str, span: Span, what: &str) -> Result<(), Error> {
         Some(ch) => ch,
         None => return Err(Error::at(span, format!("{} name cannot be empty", what))),
     };
-    if !(first.is_alphabetic() || first == '_') {
+    if !(first.is_ascii_alphabetic() || first == '_') {
         return Err(Error::at(
             span,
             format!(
-                "{} name '{}' must start with a letter or underscore",
+                "{} name '{}' must start with an ASCII letter or underscore",
                 what, name
             ),
         ));
     }
     for ch in name.chars() {
-        if !(ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '?' || ch == '!') {
+        if !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '?' || ch == '!') {
             return Err(Error::at(
                 span,
                 format!(
@@ -610,8 +612,10 @@ fn parse_head(head: &str, head_span: Span, span: Span, items: &[Node]) -> Result
         "push" => parse_push(span, items),
         "len" => parse_len(span, items),
         "str" => parse_str(span, items),
-        "print" => parse_print(span, items, false),
-        "println" => parse_print(span, items, true),
+        "print" => parse_print(span, items, false, false),
+        "println" => parse_print(span, items, true, false),
+        "eprint" => parse_print(span, items, false, true),
+        "eprintln" => parse_print(span, items, true, true),
         "match" => parse_match(span, items),
         "return" => parse_return(span, items),
         "fn" => Err(Error::at(
@@ -871,15 +875,22 @@ fn parse_str(span: Span, items: &[Node]) -> Result<Expr, Error> {
     })
 }
 
-fn parse_print(span: Span, items: &[Node], newline: bool) -> Result<Expr, Error> {
+fn parse_print(span: Span, items: &[Node], newline: bool, stderr: bool) -> Result<Expr, Error> {
     if items.len() < 2 {
-        return Err(Error::at(span, "print expects a format string"));
+        let name = match (stderr, newline) {
+            (false, false) => "print",
+            (false, true) => "println",
+            (true, false) => "eprint",
+            (true, true) => "eprintln",
+        };
+        return Err(Error::at(span, format!("{} expects a format string", name)));
     }
     let template = parse_expr(&items[1])?;
     let args = parse_many(&items[2..])?;
     Ok(Expr {
         kind: ExprKind::Print {
             newline,
+            stderr,
             template: Box::new(template),
             args,
         },

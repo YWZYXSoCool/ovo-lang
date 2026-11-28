@@ -1,0 +1,3 @@
+tests/cases/literal-match-errors-are-reported.ovo:1:33: error: match on int requires an else arm
+(fn main () Unit ((println "{}" (match 1 (case 1 2)))))
+                                ^

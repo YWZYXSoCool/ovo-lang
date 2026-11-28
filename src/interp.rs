@@ -92,15 +92,20 @@ pub struct Interpreter<'a, 'o> {
     stack: Vec<Frame>,
     depth_limit: usize,
     out: &'o mut dyn Write,
+    err: &'o mut dyn Write,
+    exit_status: Option<i32>,
 }
 
+/// Runs `main` and returns the process exit status: 0 when `main` returns
+/// normally, or the code passed to `exit`.
 pub fn run(
     program: &Program,
     out: &mut dyn Write,
+    err: &mut dyn Write,
     depth_limit: usize,
     args: &[String],
-) -> Result<(), RuntimeError> {
-    let mut interpreter = Interpreter::new(program, out, depth_limit);
+) -> Result<i32, RuntimeError> {
+    let mut interpreter = Interpreter::new(program, out, err, depth_limit);
     let main = match interpreter.functions.get("main") {
         Some(function) => *function,
         None => return Err(RuntimeError::anywhere("missing entry function 'main'")),
@@ -114,8 +119,16 @@ pub fn run(
             .collect();
         vec![Value::Array(Rc::new(RefCell::new(items)))]
     };
-    match interpreter.call(main, values, None) {
-        Ok(_) => Ok(()),
+    let result = interpreter.call(main, values, None);
+    if let Some(status) = interpreter.exit_status {
+        interpreter.flush_streams(None)?;
+        return Ok(status);
+    }
+    match result {
+        Ok(_) => {
+            interpreter.flush_streams(None)?;
+            Ok(0)
+        }
         Err(mut error) => {
             let total = interpreter.stack.len();
             error.trace = interpreter.stack.iter().rev().take(32).cloned().collect();
@@ -126,7 +139,12 @@ pub fn run(
 }
 
 impl<'a, 'o> Interpreter<'a, 'o> {
-    fn new(program: &'a Program, out: &'o mut dyn Write, depth_limit: usize) -> Self {
+    fn new(
+        program: &'a Program,
+        out: &'o mut dyn Write,
+        err: &'o mut dyn Write,
+        depth_limit: usize,
+    ) -> Self {
         let mut functions = HashMap::new();
         for function in &program.functions {
             functions.insert(function.name.as_str(), function);
@@ -160,7 +178,20 @@ impl<'a, 'o> Interpreter<'a, 'o> {
             stack: Vec::new(),
             depth_limit,
             out,
+            err,
+            exit_status: None,
         }
+    }
+
+    fn flush_streams(&mut self, span: Option<Span>) -> Result<(), RuntimeError> {
+        let flushed = self.out.flush().and_then(|()| self.err.flush());
+        flushed.map_err(|error| {
+            let message = format!("cannot write output: {}", error);
+            match span {
+                Some(span) => RuntimeError::at(span, message),
+                None => RuntimeError::anywhere(message),
+            }
+        })
     }
 
     fn field_index(&self, type_name: &str, field: &str, span: Span) -> Result<usize, RuntimeError> {
@@ -261,9 +292,10 @@ impl<'a, 'o> Interpreter<'a, 'o> {
             ExprKind::ToStr(value) => self.eval_to_str(value, env),
             ExprKind::Print {
                 newline,
+                stderr,
                 template,
                 args,
-            } => self.eval_print(*newline, template, args, env, expr.span),
+            } => self.eval_print(*newline, *stderr, template, args, env, expr.span),
             ExprKind::Binary { op, operands } => self.eval_binary(*op, operands, env, expr.span),
             ExprKind::And(operands) => self.eval_and(operands, env),
             ExprKind::Or(operands) => self.eval_or(operands, env),
@@ -665,6 +697,7 @@ impl<'a, 'o> Interpreter<'a, 'o> {
     fn eval_print(
         &mut self,
         newline: bool,
+        stderr: bool,
         template: &Expr,
         args: &[Expr],
         env: &EnvRef,
@@ -685,7 +718,16 @@ impl<'a, 'o> Interpreter<'a, 'o> {
             values.push(flow_value!(self.eval(arg, env)));
         }
         let text = format_template(&template_text, &values, span)?;
-        let written = if newline {
+        let written = if stderr {
+            // Flush stdout first so interleaved output keeps program order.
+            self.out.flush().and_then(|()| {
+                if newline {
+                    writeln!(self.err, "{}", text)
+                } else {
+                    write!(self.err, "{}", text)
+                }
+            })
+        } else if newline {
             writeln!(self.out, "{}", text)
         } else {
             write!(self.out, "{}", text)
@@ -753,7 +795,75 @@ impl<'a, 'o> Interpreter<'a, 'o> {
         for arg in args {
             values.push(flow_value!(self.eval(arg, env)));
         }
+        if builtin == Builtin::Exit {
+            return Err(self.exit(&values[0], span));
+        }
+        if builtin == Builtin::RunProcess {
+            return self.run_process(&values, span).map(Flow::Value);
+        }
         apply_builtin(builtin, &values, span).map(Flow::Value)
+    }
+
+    /// Runs a program with inherited stdio and returns its exit status
+    /// (128 + signal number when it is killed by a signal).
+    fn run_process(&mut self, values: &[Value], span: Span) -> Result<Value, RuntimeError> {
+        let program = match &values[0] {
+            Value::Str(text) => text.clone(),
+            other => {
+                return Err(builtin_type_error(
+                    "run-process",
+                    "a program string",
+                    other,
+                    span,
+                ));
+            }
+        };
+        let args: Vec<String> = match &values[1] {
+            Value::Array(items) => items
+                .borrow()
+                .iter()
+                .map(|item| match item {
+                    Value::Str(text) => text.to_string(),
+                    other => other.display(),
+                })
+                .collect(),
+            other => {
+                return Err(builtin_type_error(
+                    "run-process",
+                    "an argument array",
+                    other,
+                    span,
+                ));
+            }
+        };
+        self.flush_streams(Some(span))?;
+        let status = std::process::Command::new(program.as_ref())
+            .args(&args)
+            .status()
+            .map_err(|error| {
+                RuntimeError::at(
+                    span,
+                    format!("cannot run process '{}': {}", program.as_ref(), error),
+                )
+            })?;
+        Ok(Value::Int(exit_code(status)))
+    }
+
+    /// Records the exit status and returns the error used to unwind the
+    /// interpreter; `run` reports the status instead of the error.
+    fn exit(&mut self, code: &Value, span: Span) -> RuntimeError {
+        let code = match code {
+            Value::Int(code) => *code,
+            other => return builtin_type_error("exit", "an int status", other, span),
+        };
+        if !(0..=255).contains(&code) {
+            return RuntimeError::at(
+                span,
+                format!("exit status must be between 0 and 255, found {}", code),
+            );
+        }
+        self.exit_status = Some(code as i32);
+        RuntimeError::at(span, "program exited")
     }
 
     #[inline(never)]
@@ -1270,7 +1380,66 @@ fn apply_builtin(builtin: Builtin, values: &[Value], span: Span) -> Result<Value
             }
             other => Err(builtin_type_error(name, "a file path string", other, span)),
         },
+        Builtin::Bytes => match &values[0] {
+            Value::Str(text) => {
+                let items = text.bytes().map(|byte| Value::Int(byte as i64)).collect();
+                Ok(Value::Array(Rc::new(RefCell::new(items))))
+            }
+            other => Err(builtin_type_error(name, "a string", other, span)),
+        },
+        Builtin::Ord => match &values[0] {
+            Value::Str(text) => {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => Ok(Value::Int(ch as i64)),
+                    _ => Err(RuntimeError::at(
+                        span,
+                        format!(
+                            "ord expects a single-character string, found {} character(s)",
+                            text.chars().count()
+                        ),
+                    )),
+                }
+            }
+            other => Err(builtin_type_error(name, "a string", other, span)),
+        },
+        Builtin::Chr => match &values[0] {
+            Value::Int(code) => u32::try_from(*code)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|ch| Value::Str(Rc::from(ch.to_string().as_str())))
+                .ok_or_else(|| {
+                    RuntimeError::at(
+                        span,
+                        format!("chr expects a Unicode scalar value, found {}", code),
+                    )
+                }),
+            other => Err(builtin_type_error(name, "an int code point", other, span)),
+        },
+        Builtin::RunProcess => Err(internal_error(
+            span,
+            "run-process must be handled by the interpreter",
+        )),
+        Builtin::Exit => Err(internal_error(
+            span,
+            "exit must be handled by the interpreter",
+        )),
     }
+}
+
+#[cfg(unix)]
+fn exit_code(status: std::process::ExitStatus) -> i64 {
+    use std::os::unix::process::ExitStatusExt;
+    match (status.code(), status.signal()) {
+        (Some(code), _) => code as i64,
+        (None, Some(signal)) => 128 + signal as i64,
+        (None, None) => -1,
+    }
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: std::process::ExitStatus) -> i64 {
+    status.code().map_or(-1, |code| code as i64)
 }
 
 fn internal_error(span: Span, message: impl Into<String>) -> RuntimeError {

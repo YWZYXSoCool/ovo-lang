@@ -54,7 +54,7 @@ fn run_file(path: &str, arguments: &[String]) -> i32 {
     };
     let mut stdout = io::stdout();
     match run_source_with_args(&source, &mut stdout, arguments) {
-        Ok(()) => 0,
+        Ok(status) => status,
         Err(RunError::Compile(error)) => {
             eprint!("{}", error::render_compile_error(path, &source, &error));
             1

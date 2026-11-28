@@ -1,0 +1,11 @@
+
+(fn check ((param n int)) int (
+    (if (< n 0) (exit 3) n)
+))
+
+(fn main () Unit (
+    (println "{}" (check 1))
+    (eprintln "bad input")
+    (check -1)
+    (println "unreachable")
+))

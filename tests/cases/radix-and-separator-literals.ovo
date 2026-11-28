@@ -1,0 +1,14 @@
+
+(fn main () Unit (
+    (println "{}" 0xFF)
+    (println "{}" 0XFF)
+    (println "{}" 0b1010)
+    (println "{}" 0o17)
+    (println "{}" -0x10)
+    (println "{}" +0b11)
+    (println "{}" 1_000_000)
+    (println "{}" 0xFF_FF)
+    (println "{}" 0b1010_1010)
+    (println "{}" 1_000.5)
+    (println "{}" 1e1_0)
+))

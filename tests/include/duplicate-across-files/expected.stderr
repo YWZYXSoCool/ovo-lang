@@ -1,0 +1,3 @@
+tests/include/duplicate-across-files/main.ovo:2:1: error: function 'helper' is defined more than once
+(fn helper () int (1))
+^

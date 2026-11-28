@@ -1,0 +1,7 @@
+(fn main () Unit (
+    (let numbers (array 1 2 3))
+    (push numbers 4)
+    (set-at numbers 0 10)
+    (println "{} {}" (len numbers) (at numbers 0))
+    (println "{}" numbers)
+))

@@ -1,0 +1,3 @@
+tests/cases/reports-argument-type-mismatch.ovo:3:26: error: type mismatch: expected string, found int
+(fn main () Unit ((greet 42)))
+                         ^
