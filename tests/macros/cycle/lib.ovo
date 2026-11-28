@@ -1,0 +1,3 @@
+(import "@std/syntax.ovo" _ *)
+(import "main.ovo" app)
+(export (macro id ((param x Syntax)) Syntax (x)))

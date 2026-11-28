@@ -1,9 +1,12 @@
-//! Shared by the tests that exercise every compiler version.
+//! Shared by the tests that exercise the compiler versions.
 //!
-//! The bootstrap chain is seed -> v0 -> v1 -> ...: the Rust interpreter
-//! runs v0's source to build ovoc-v0, and each later version is built by the
-//! previous version's native compiler (only the ovo compilers understand
-//! `include`, which v1 onwards use).
+//! The bootstrap chain is seed -> v0 -> v1 -> v2 -> ...: the Rust
+//! interpreter runs v0's source to build ovoc-v0, and each later version is
+//! built by the previous version's native compiler (v1 needs `include`, v2
+//! needs modules). Retired versions are no longer in the working tree; their
+//! sources come from their git tags (extracted with `git archive`), and they
+//! only serve to build the chain. The per-version test suites run on the
+//! active versions, which live in `compilers/`.
 
 #![allow(dead_code)]
 
@@ -12,20 +15,102 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
-/// Every version in chain order, and whether it is frozen (must match its
-/// git tag). Add new versions here.
-pub const VERSIONS: &[(&str, bool)] = &[("v0", true), ("v1", true)];
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Home {
+    /// Retired: only in the git tag of the same name.
+    Tag,
+    /// Active: in `compilers/<version>/`.
+    Tree,
+}
 
+/// Every version in chain order. Add new versions here.
+pub const CHAIN: &[(&str, Home)] = &[("v0", Home::Tag), ("v1", Home::Tag), ("v2", Home::Tree)];
+
+/// All versions in chain order (retired ones included).
 pub fn version_names() -> Vec<&'static str> {
-    VERSIONS.iter().map(|(name, _)| *name).collect()
+    CHAIN.iter().map(|(name, _)| *name).collect()
+}
+
+/// The versions in the working tree, which the test suites exercise.
+pub fn active_versions() -> Vec<&'static str> {
+    CHAIN
+        .iter()
+        .filter(|(_, home)| *home == Home::Tree)
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+fn home(version: &str) -> Home {
+    CHAIN
+        .iter()
+        .find(|(name, _)| *name == version)
+        .map(|(_, home)| *home)
+        .expect("unknown compiler version")
+}
+
+/// Directory containing `compilers/<version>/` for `version`: the
+/// repository for active versions, an extraction of the tag otherwise.
+pub fn version_root(version: &str) -> PathBuf {
+    match home(version) {
+        Home::Tree => PathBuf::from("."),
+        Home::Tag => extracted(version),
+    }
+}
+
+/// Extracts `compilers/<tag>` from git tag `tag` once per test binary.
+fn extracted(tag: &str) -> PathBuf {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let dir = work_dir("tags").join(tag);
+    if dir
+        .join("compilers")
+        .join(tag)
+        .join("compiler.ovo")
+        .exists()
+    {
+        return dir;
+    }
+    fs::create_dir_all(&dir).expect("cannot create tag directory");
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg("git archive --format=tar \"$0\" \"compilers/$0\" | tar -x -C \"$1\"")
+        .arg(tag)
+        .arg(&dir)
+        .status()
+        .expect("cannot run git");
+    assert!(
+        status.success(),
+        "cannot extract compilers/{} from git tag {} (needs git and the tag)",
+        tag,
+        tag
+    );
+    dir
+}
+
+/// Contents of `path` at git revision `revision`, if git and it are there.
+pub fn file_at(revision: &str, path: &str) -> Option<String> {
+    let output = Command::new("git")
+        .args(["show", &format!("{}:{}", revision, path)])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 pub fn source(version: &str) -> String {
-    format!("compilers/{}/compiler.ovo", version)
+    version_root(version)
+        .join(format!("compilers/{}/compiler.ovo", version))
+        .to_string_lossy()
+        .to_string()
 }
 
 pub fn runtime(version: &str) -> String {
-    format!("compilers/{}/runtime", version)
+    version_root(version)
+        .join(format!("compilers/{}/runtime", version))
+        .to_string_lossy()
+        .to_string()
 }
 
 pub const RUNTIME_SOURCES: &[&str] = &[
@@ -66,8 +151,33 @@ pub fn work_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Native compilers for every version, built once per test binary along the
-/// chain. Index matches VERSIONS.
+/// Builds `version`'s source into `output` with `builder` (None: the seed),
+/// optionally adding arguments such as --emit-llvm.
+pub fn build_with(builder: Option<&Path>, version: &str, output: &Path, extra: &[&str]) {
+    let mut command = match builder {
+        None => {
+            let mut seed = Command::new(env!("CARGO_BIN_EXE_ovo"));
+            seed.args(["run", &source(version)]);
+            seed
+        }
+        Some(compiler) => Command::new(compiler),
+    };
+    let status = command
+        .args(["build", &source(version), "-o"])
+        .arg(output)
+        .args(extra)
+        .status()
+        .expect("cannot run compiler");
+    assert!(
+        status.success(),
+        "building {} into {} failed",
+        version,
+        output.display()
+    );
+}
+
+/// Native compilers for every version in the chain, built once per test
+/// binary. Index matches CHAIN.
 pub fn native_compilers(clang: &str) -> &'static [PathBuf] {
     static BUILT: OnceLock<Vec<PathBuf>> = OnceLock::new();
     static LOCK: Mutex<()> = Mutex::new(());
@@ -77,25 +187,26 @@ pub fn native_compilers(clang: &str) -> &'static [PathBuf] {
         let mut built: Vec<PathBuf> = Vec::new();
         for version in version_names() {
             let output = dir.join(format!("ovoc-{}", version));
-            let mut command = match built.last() {
-                None => {
-                    let mut seed = Command::new(env!("CARGO_BIN_EXE_ovo"));
-                    seed.args(["run", &source(version)]);
-                    seed
-                }
-                Some(previous) => Command::new(previous),
-            };
-            let status = command
-                .args(["build", &source(version), "-o"])
-                .arg(&output)
-                .args(["--runtime", &runtime(version), "--cc", clang])
-                .status()
-                .expect("cannot run compiler");
-            assert!(status.success(), "building ovoc-{} failed", version);
+            let runtime = runtime(version);
+            build_with(
+                built.last().map(PathBuf::as_path),
+                version,
+                &output,
+                &["--runtime", &runtime, "--cc", clang],
+            );
             built.push(output);
         }
         built
     })
+}
+
+/// The native compiler of `version`.
+pub fn native_compiler(clang: &str, version: &str) -> PathBuf {
+    let index = version_names()
+        .iter()
+        .position(|name| *name == version)
+        .expect("unknown compiler version");
+    native_compilers(clang)[index].clone()
 }
 
 /// Compiles `version`'s runtime sources to objects in `dir`.

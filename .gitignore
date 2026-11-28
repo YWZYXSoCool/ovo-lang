@@ -1,3 +1,4 @@
 /target
+/build
 /compilers/*/runtime/*.o
 /compilers/*/runtime/libovort.a

@@ -1,0 +1,3 @@
+tests/macros/own-module/main.ovo:4:33: error: 'twice' is a macro; macros are expanded only in modules that import them
+(fn main () Unit ((println "{}" (twice 2))))
+                                ^

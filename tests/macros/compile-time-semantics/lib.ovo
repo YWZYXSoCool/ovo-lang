@@ -1,0 +1,33 @@
+; Macros can use structs, enums, arrays, recursion and helper modules.
+(import "@std/syntax.ovo" _ *)
+(import "@std/strings.ovo" text)
+(import "helpers.ovo" h)
+
+(enum Shape ((case Circle int) (case Square int)))
+
+(fn fib ((param n int)) int ((if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))
+
+(export
+    ; (fib-table n): an array literal of the first n Fibonacci numbers
+    (macro fib-table ((param n Syntax)) Syntax (
+        (let count (parse-int (text-of n)))
+        (let parts (array Syntax) (array))
+        (let index 0)
+        (while (< index count)
+            (push parts (atom (str (fib index))))
+            (set index (+ index 1)))
+        (quasi (array (unquote-splice parts)))
+    ))
+
+    ; (describe-shapes): a string computed with an enum and a helper module
+    (macro describe-shapes () Syntax (
+        (let shapes (array (Circle 2) (Square 3)))
+        (let names (array string) (array))
+        (let index 0)
+        (while (< index (len shapes))
+            (push names (text.upper (h.label (str (at shapes index)))))
+            (set index (+ index 1)))
+        (string-node (join names ", "))
+    ))
+
+)

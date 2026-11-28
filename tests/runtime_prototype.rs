@@ -16,7 +16,7 @@ fn prototype_matches_the_interpreter() {
         eprintln!("skipping: clang-18 not found");
         return;
     };
-    for version in common::version_names() {
+    for version in common::active_versions() {
         check_runtime(&clang, version);
     }
 }

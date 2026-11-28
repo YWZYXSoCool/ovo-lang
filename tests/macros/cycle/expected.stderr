@@ -1,0 +1,3 @@
+tests/macros/cycle/main.ovo:3:33: error: macros used here come from a module that (indirectly) imports 'tests/macros/cycle/main.ovo' itself, or from modules waiting on each other's macros
+(fn main () Unit ((println "{}" (lib.id 1))))
+                                ^

@@ -1,0 +1,136 @@
+; Printing source back from syntax trees (the `expand` command).
+
+(import "syntax.ovo" _ *)
+(import "util.ovo" _ *)
+(import "surface.ovo" _ *)
+(import "sources.ovo" _ *)
+
+(fn line-width () int (96))
+
+(fn spaces ((param count int)) string (
+    (let parts (array string) (array))
+    (let index 0)
+    (while (< index count)
+        (push parts " ")
+        (set index (+ index 1))
+    )
+    (join parts "")
+))
+
+; A string literal the lexer reads back as `text`.
+(fn string-literal-text ((param text string)) string (
+    (let parts (array string) (array "\""))
+    (let items (chars text))
+    (let index 0)
+    (while (< index (len items))
+        (let ch (at items index))
+        (push parts
+            (match ch
+                (case "\n" "\\n")
+                (case "\t" "\\t")
+                (case "\r" "\\r")
+                (case "\\" "\\\\")
+                (case "\"" "\\\"")
+                (else ch)
+            ))
+        (set index (+ index 1))
+    )
+    (push parts "\"")
+    (join parts "")
+))
+
+(fn flat ((param node Node)) string (
+    (match (. node kind)
+        (case NodeAtom (text) text)
+        (case NodeStr (text) (string-literal-text text))
+        (case NodeList (items)
+            (let parts (array string) (array))
+            (let index 0)
+            (while (< index (len items))
+                (push parts (flat (at items index)))
+                (set index (+ index 1))
+            )
+            (+ "(" (join parts " ") ")")
+        )
+    )
+))
+
+; `node` laid out starting at column `indent`: on one line when it fits,
+; else its leading elements on the first line and the rest indented below.
+(export (fn render-node ((param node Node) (param indent int)) string (
+    (let one-line (flat node))
+    (if (<= (+ indent (len one-line)) (line-width)) (return one-line) unit)
+    (let items (list-items node))
+    (if (= (len items) 0) (return one-line) unit)
+    ; a sequence (its first element is a list, e.g. a function body) gets one
+    ; element per line; a form keeps its head and leading short elements
+    ; together
+    (let sequence (list-node? (at items 0)))
+    (let inner (if sequence (+ indent 1) (+ indent 4)))
+    (let first (render-node (at items 0) (+ indent 1)))
+    (let line (+ "(" first))
+    (let column (+ indent (len line)))
+    (let packing (and (not sequence) (not (contains first "\n"))))
+    (let index 1)
+    (while (< index (len items))
+        (let item-flat (flat (at items index)))
+        (if (and packing (<= (+ column 1 (len item-flat)) (line-width)))
+            (do
+                (set line (+ line " " item-flat))
+                (set column (+ column 1 (len item-flat)))
+            )
+            (do
+                (set packing false)
+                (set line (+ line "\n" (spaces inner) (render-node (at items index) inner)))
+            ))
+        (set index (+ index 1))
+    )
+    (+ line ")")
+)))
+
+(fn atom-node ((param text string) (param span Span)) Node (
+    (Node (NodeAtom text) span)
+))
+
+(fn import-text ((param loaded Loaded) (param decl-info ImportDecl)) string (
+    (let target (at (. loaded modules) (. decl-info module)))
+    (let alias (if (= (. decl-info alias) "") "_" (. decl-info alias)))
+    (let selection
+        (if (. decl-info star)
+            " *"
+            (if (= (len (. decl-info names)) 0) "" (+ " (" (join (. decl-info names) " ") ")"))))
+    (+ "(import " (string-literal-text (. target path)) " " alias selection ")")
+))
+
+; Every module after macro expansion: its imports (with resolved paths),
+; its definitions (exported ones inside (export ...)) and its re-exports.
+(export (fn render-expanded ((param loaded Loaded)) string (
+    (let out (array string) (array))
+    (let index 0)
+    (while (< index (len (. loaded modules)))
+        (let unit-info (at (. loaded modules) index))
+        (if (> index 0) (push out "\n") unit)
+        (push out (+ ";; module " (. unit-info path) (if (= index 0) " (root)" "") "\n"))
+        (let k 0)
+        (while (< k (len (. unit-info imports)))
+            (push out (+ (import-text loaded (at (. unit-info imports) k)) "\n"))
+            (set k (+ k 1))
+        )
+        (set k 0)
+        (while (< k (len (. unit-info nodes)))
+            (let node (at (. unit-info nodes) k))
+            (let parts (list-items node))
+            (let name (if (> (len parts) 1) (atom-text (at parts 1)) ""))
+            (push out "\n")
+            (if (and (not (= name "")) (contains (. unit-info exported) name))
+                (push out (+ "(export\n    " (render-node node 4) ")\n"))
+                (push out (+ (render-node node 0) "\n")))
+            (set k (+ k 1))
+        )
+        (if (> (len (. unit-info reexports)) 0)
+            (push out (+ "\n(export " (join (. unit-info reexports) " ") ")\n"))
+            unit)
+        (set index (+ index 1))
+    )
+    (join out "")
+)))

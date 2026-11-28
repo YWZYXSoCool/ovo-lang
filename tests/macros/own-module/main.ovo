@@ -1,0 +1,4 @@
+; A module cannot use its own macros.
+(import "@std/syntax.ovo" _ *)
+(macro twice ((param x Syntax)) Syntax ((quasi (+ (unquote x) (unquote x)))))
+(fn main () Unit ((println "{}" (twice 2))))

@@ -1,0 +1,3 @@
+tests/modules/bad-export-item/main.ovo:1:27: error: export may only contain fn, decl, macro, struct and enum definitions, or names to re-export
+(export (fn f () int (1)) "not a definition")
+                          ^

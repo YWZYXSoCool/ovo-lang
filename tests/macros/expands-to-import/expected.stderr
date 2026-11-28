@@ -1,0 +1,3 @@
+tests/macros/expands-to-import/main.ovo:2:1: error: macro 'sneaky' expanded to a (import ...) form, which expansions cannot produce
+(lib.sneaky)
+^

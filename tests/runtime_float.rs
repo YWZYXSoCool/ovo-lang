@@ -107,7 +107,7 @@ fn inputs() -> Vec<f64> {
 
 #[test]
 fn float_display_matches_the_interpreter() {
-    for version in common::version_names() {
+    for version in common::active_versions() {
         check_runtime(version);
     }
 }

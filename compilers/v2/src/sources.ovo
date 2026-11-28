@@ -1,0 +1,456 @@
+; Rendering diagnostics, source files and include.
+
+(import "surface.ovo" _ *)
+(import "syntax.ovo" _ *)
+(import "util.ovo" _ *)
+
+; ---------------------------------------------------------------------------
+; Rendering diagnostics (mirrors src/error.rs).
+; ---------------------------------------------------------------------------
+
+; Splits like Rust's `str::lines`: "\n" or "\r\n" endings, no trailing empty
+; line.
+(fn source-lines ((param source string)) (array string) (
+    (let pieces (split source "\n"))
+    (let lines (array string) (array))
+    (let index 0)
+    (while (< index (len pieces))
+        (let piece (at pieces index))
+        (if (< (+ index 1) (len pieces))
+            (push lines
+                (if (ends-with piece "\r") (take-chars piece (- (len piece) 1)) piece))
+            (if (= piece "") unit (push lines piece)))
+        (set index (+ index 1))
+    )
+    lines
+))
+
+(fn snippet ((param source string) (param span Span)) string (
+    (let lines (source-lines source))
+    (if (or (< (. span line) 1) (> (. span line) (len lines))) (return "") unit)
+    (let text (at lines (- (. span line) 1)))
+    (let items (chars text))
+    (let target (- (min (. span col) (+ (len items) 1)) 1))
+    (let parts (array string) (array text "\n"))
+    (let index 0)
+    (while (< index target)
+        (push parts (if (= (at items index) "\t") "\t" " "))
+        (set index (+ index 1))
+    )
+    (push parts "^\n")
+    (join parts "")
+))
+
+(export (fn render-compile-error ((param sources Sources) (param f Fail)) string (
+    (if (. f located)
+        (do
+            (let file (span-file (. f span)))
+            (let line (span-line (. f span)))
+            (+ (at (. sources paths) file) ":" (str line) ":" (str (. (. f span) col))
+                ": error: " (. f message) "\n"
+                (snippet (at (. sources texts) file) (Span line (. (. f span) col))))
+        )
+        (+ (at (. sources paths) 0) ": error: " (. f message) "\n"))
+)))
+
+; --- source files and include ----------------------------------------------
+;
+; (include "path.ovo") at top level splices the top-level forms of another
+; file in its place. The path is relative to the including file; each module
+; includes a file (by textually normalized path) at most once, so repeated
+; and cyclic includes are harmless. The Rust seed does not support include.
+;
+; (import "path.ovo" alias [names | *]) loads another file as a module with
+; its own namespace (docs/modules.md); (export ...) marks definitions public.
+; Loading only collects modules, imports and exports; modules.ovo resolves
+; the names.
+
+(export (struct Sources (
+    (field paths (array string))
+    (field keys (array string))
+    (field texts (array string))
+)))
+
+(export (struct ImportDecl (
+    ; "" for `_`
+    (field alias string)
+    (field module int)
+    (field names (array string))
+    (field name-spans (array Span))
+    (field star bool)
+    (field span Span)
+)))
+
+(export (struct ModuleUnit (
+    (field key string)
+    (field path string)
+    ; "" for the root module, else the prefix of its internal names
+    (field prefix string)
+    (field nodes (array Node))
+    ; short names of definitions written inside (export ...)
+    (field exported (array string))
+    ; names written inside (export ...) to re-export, with their spans
+    (field reexports (array string))
+    (field reexport-spans (array Span))
+    (field imports (array ImportDecl))
+    ; files already included into this module (its own file first)
+    (field included (array string))
+)))
+
+(export (struct Loaded (
+    (field f Fail)
+    (field sources Sources)
+    (field modules (array ModuleUnit))
+    ; every file included anywhere, to reject including an imported module
+    (field included-keys (array string))
+    ; where "@std/..." paths point (the standard library)
+    (field std-dir string)
+    ; named packages for "@<name>/..." paths (std included)
+    (field packages Packages)
+)))
+
+; Directories that "@<name>/..." paths refer to, given with --pkg (and
+; --std for "std"). The compiler knows nothing more about packages; a
+; package manager (ovos) decides which ones a build sees.
+(export (struct Packages (
+    (field names (array string))
+    (field dirs (array string))
+)))
+
+(export (fn package-dir ((param packages Packages) (param name string)) string (
+    (let index (index-of (. packages names) name))
+    (if (< index 0) "" (at (. packages dirs) index))
+)))
+
+; "@<name>/x.ovo" is x.ovo in package <name>'s directory ("" when the
+; package is unknown); other paths are relative to the file naming them.
+(fn resolve-source-path ((param loaded Loaded) (param from string) (param target string)) string (
+    (if (starts-with target "@")
+        (do
+            (let slash (index-of-char target "/"))
+            (if (< slash 2) (return "") unit)
+            (let dir (package-dir (. loaded packages) (substring-of target 1 slash)))
+            (if (= dir "")
+                ""
+                (normalize-path (+ dir "/" (drop-chars target (+ slash 1))))))
+        (resolve-include from target))
+))
+
+(fn substring-of ((param text string) (param start int) (param end int)) string (
+    (take-chars (drop-chars text start) (- end start))
+))
+
+; Reports an "@<name>/..." path naming no known package. Returns true when
+; it did.
+(fn unknown-package? ((param loaded Loaded) (param target string) (param resolved string) (param span Span)) bool (
+    (if (= resolved "")
+        (do
+            (let slash (index-of-char target "/"))
+            (let name (if (> slash 0) (substring-of target 1 slash) (drop-chars target 1)))
+            (fail-at (. loaded f) span
+                (+ "unknown package '@" name "' (known: "
+                    (join (. (. loaded packages) names) ", ") "; pass --pkg " name "=<dir>)"))
+            true
+        )
+        false)
+))
+
+; Resolves "." and ".." segments and repeated separators, without touching
+; the file system (symbolic links are not followed).
+(export (fn normalize-path ((param path string)) string (
+    (let absolute (starts-with path "/"))
+    (let parts (split path "/"))
+    (let kept (array string) (array))
+    (let index 0)
+    (while (< index (len parts))
+        (let part (at parts index))
+        (if (or (= part "") (= part "."))
+            unit
+            (if (and (= part "..") (> (len kept) 0) (not (= (at kept (- (len kept) 1)) "..")))
+                (remove kept (- (len kept) 1))
+                (if (and (= part "..") absolute) unit (push kept part))))
+        (set index (+ index 1))
+    )
+    (let joined (join kept "/"))
+    (if absolute (+ "/" joined) (if (= joined "") "." joined))
+)))
+
+(fn directory-of ((param path string)) string (
+    (let items (chars path))
+    (let index (- (len items) 1))
+    (while (>= index 0)
+        (if (= (at items index) "/")
+            (return (if (= index 0) "/" (take-chars path index)))
+            unit)
+        (set index (- index 1))
+    )
+    ""
+))
+
+(fn resolve-include ((param from string) (param target string)) string (
+    (if (starts-with target "/") (return (normalize-path target)) unit)
+    (let directory (directory-of from))
+    (normalize-path (if (= directory "") target (+ directory "/" target)))
+))
+
+(fn add-source ((param loaded Loaded) (param path string) (param key string) (param text string)) int (
+    (let sources (. loaded sources))
+    (let existing (index-of (. sources keys) key))
+    (if (>= existing 0) (return existing) unit)
+    (push (. sources paths) path)
+    (push (. sources keys) key)
+    (push (. sources texts) text)
+    (- (len (. sources paths)) 1)
+))
+
+(export (fn form-head? ((param node Node) (param head string)) bool (
+    (let items (list-items node))
+    (and (> (len items) 0) (= (atom-text (at items 0)) head))
+)))
+
+(fn include-form? ((param node Node)) bool (
+    (form-head? node "include")
+))
+
+(fn string-node-text ((param node Node)) string (
+    (match (. node kind)
+        (case NodeStr (text) text)
+        (else "")
+    )
+))
+
+(export (fn module-index-of ((param loaded Loaded) (param key string)) int (
+    (let index 0)
+    (while (< index (len (. loaded modules)))
+        (if (= (. (at (. loaded modules) index) key) key) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+)))
+
+(fn missing-file ((param f Fail) (param span Span) (param what string) (param path string)) Unit (
+    (fail-at f span
+        (+ "cannot read " what " '" path "': No such file or directory (os error 2)"))
+))
+
+(fn expand-include ((param loaded Loaded) (param module int) (param file int) (param node Node)) Unit (
+    (let f (. loaded f))
+    (let items (list-items node))
+    (let target (if (= (len items) 2) (string-node-text (at items 1)) ""))
+    (if (= target "")
+        (return (fail-at f (. node span) "include expects (include \"path.ovo\")"))
+        unit)
+    (let sources (. loaded sources))
+    (let unit-info (at (. loaded modules) module))
+    (let resolved (resolve-source-path loaded (at (. sources paths) file) target))
+    (if (unknown-package? loaded target resolved (. (at items 1) span)) (return) unit)
+    (if (>= (module-index-of loaded resolved) 0)
+        (return
+            (fail-at f (. (at items 1) span)
+                (+ "'" resolved "' is imported as a module and cannot also be included")))
+        unit)
+    (if (contains (. unit-info included) resolved) (return) unit)
+    (if (not (file-exists? resolved))
+        (return (missing-file f (. (at items 1) span) "included file" resolved))
+        unit)
+    (push (. unit-info included) resolved)
+    (if (contains (. loaded included-keys) resolved) unit (push (. loaded included-keys) resolved))
+    (expand-file loaded module (add-source loaded resolved resolved (read-file resolved)))
+))
+
+; Display prefix of a module's internal names: its file name without
+; ".ovo", made unique with "#<n>" when two modules share a file name.
+(fn module-prefix ((param loaded Loaded) (param path string)) string (
+    (let items (split path "/"))
+    (let stem (at items (- (len items) 1)))
+    (if (ends-with stem ".ovo") (set stem (take-chars stem (- (len stem) 4))) unit)
+    (let taken false)
+    (let index 0)
+    (while (< index (len (. loaded modules)))
+        (if (= (. (at (. loaded modules) index) prefix) stem) (set taken true) unit)
+        (set index (+ index 1))
+    )
+    (if taken (+ stem "#" (str (len (. loaded modules)))) stem)
+))
+
+(fn import-usage-error ((param f Fail) (param span Span)) Unit (
+    (fail-at f span "import expects (import \"path.ovo\" alias), optionally followed by a list of names or *")
+))
+
+(fn expand-import ((param loaded Loaded) (param module int) (param file int) (param node Node)) Unit (
+    (let f (. loaded f))
+    (let items (list-items node))
+    (if (not (or (= (len items) 3) (= (len items) 4)))
+        (return (import-usage-error f (. node span)))
+        unit)
+    (let target (string-node-text (at items 1)))
+    (let alias (atom-text (at items 2)))
+    (if (or (= target "") (= alias ""))
+        (return (import-usage-error f (. node span)))
+        unit)
+    (if (= alias "_")
+        unit
+        (validate-name f alias (. (at items 2) span) "module alias"))
+    (if (. f failed) (return) unit)
+    (let names (array string) (array))
+    (let name-spans (array Span) (array))
+    (let star false)
+    (if (= (len items) 4)
+        (do
+            (let selection (at items 3))
+            (if (= (atom-text selection) "*")
+                (set star true)
+                (if (list-node? selection)
+                    (do
+                        (let entries (list-items selection))
+                        (let index 0)
+                        (while (< index (len entries))
+                            (let entry (at entries index))
+                            (let name (atom-name f entry "a name to import"))
+                            (if (. f failed) (return) unit)
+                            (validate-name f name (. entry span) "imported")
+                            (if (. f failed) (return) unit)
+                            (if (contains names name)
+                                (return
+                                    (fail-at f (. entry span)
+                                        (+ "'" name "' is listed more than once")))
+                                unit)
+                            (push names name)
+                            (push name-spans (. entry span))
+                            (set index (+ index 1))
+                        )
+                    )
+                    (return (import-usage-error f (. selection span)))))
+        )
+        unit)
+    (if (and (= alias "_") (not star) (= (len names) 0))
+        (return
+            (fail-at f (. node span)
+                "import with alias '_' must list the names to import, or *"))
+        unit)
+    (let unit-info (at (. loaded modules) module))
+    (let index 0)
+    (while (< index (len (. unit-info imports)))
+        (if (and (not (= alias "_")) (= (. (at (. unit-info imports) index) alias) alias))
+            (return
+                (fail-at f (. (at items 2) span)
+                    (+ "module alias '" alias "' is already used in this module")))
+            unit)
+        (set index (+ index 1))
+    )
+    (let resolved (resolve-source-path loaded (at (. (. loaded sources) paths) file) target))
+    (if (unknown-package? loaded target resolved (. (at items 1) span)) (return) unit)
+    (if (contains (. loaded included-keys) resolved)
+        (return
+            (fail-at f (. (at items 1) span)
+                (+ "'" resolved "' is included and cannot also be imported as a module")))
+        unit)
+    (let target-index (module-index-of loaded resolved))
+    (set index 0)
+    (while (< index (len (. unit-info imports)))
+        (if (= (. (at (. unit-info imports) index) module) target-index)
+            (return
+                (fail-at f (. (at items 1) span)
+                    (+ "module '" resolved "' is imported more than once in this module")))
+            unit)
+        (set index (+ index 1))
+    )
+    (if (< target-index 0)
+        (do
+            (if (not (file-exists? resolved))
+                (return (missing-file f (. (at items 1) span) "module" resolved))
+                unit)
+            (set target-index (add-module loaded resolved resolved))
+            (push (. unit-info imports)
+                (ImportDecl (if (= alias "_") "" alias) target-index names name-spans star
+                    (. node span)))
+            (expand-file loaded target-index
+                (add-source loaded resolved resolved (read-file resolved)))
+        )
+        (push (. unit-info imports)
+            (ImportDecl (if (= alias "_") "" alias) target-index names name-spans star
+                (. node span))))
+))
+
+(fn definition-form? ((param node Node)) bool (
+    (or (form-head? node "fn") (form-head? node "decl") (form-head? node "macro")
+        (form-head? node "struct") (form-head? node "enum"))
+))
+
+(fn expand-export ((param loaded Loaded) (param module int) (param node Node)) Unit (
+    (let f (. loaded f))
+    (let unit-info (at (. loaded modules) module))
+    (let items (list-items node))
+    (let index 1)
+    (while (< index (len items))
+        (let item (at items index))
+        (if (definition-form? item)
+            (do
+                (push (. unit-info nodes) item)
+                (let parts (list-items item))
+                (if (> (len parts) 1) (push (. unit-info exported) (atom-text (at parts 1))) unit)
+            )
+            (if (= (atom-text item) "")
+                (return
+                    (fail-at f (. item span)
+                        "export may only contain fn, decl, macro, struct and enum definitions, or names to re-export"))
+                (do
+                    (push (. unit-info reexports) (atom-text item))
+                    (push (. unit-info reexport-spans) (. item span))
+                )))
+        (set index (+ index 1))
+    )
+))
+
+(fn add-module ((param loaded Loaded) (param path string) (param key string)) int (
+    (let prefix (if (= (len (. loaded modules)) 0) "" (module-prefix loaded path)))
+    (push (. loaded modules)
+        (ModuleUnit key path prefix (array) (array) (array) (array) (array) (array key)))
+    (- (len (. loaded modules)) 1)
+))
+
+; Lexes and parses source `file` into `module`, expanding include, import
+; and export forms.
+(fn expand-file ((param loaded Loaded) (param module int) (param file int)) Unit (
+    (let f (. loaded f))
+    (match (tokenize-file (at (. (. loaded sources) texts) file) file)
+        (case Failure (message span) (fail-at f span message))
+        (case Tokens (tokens)
+            (match (parse-tokens tokens)
+                (case ParseFailure (message span) (fail-at f span message))
+                (case ParsedNodes (nodes)
+                    (let index 0)
+                    (while (and (< index (len nodes)) (not (. f failed)))
+                        (let node (at nodes index))
+                        (if (include-form? node)
+                            (expand-include loaded module file node)
+                            (if (form-head? node "import")
+                                (expand-import loaded module file node)
+                                (if (form-head? node "export")
+                                    (expand-export loaded module node)
+                                    (push (. (at (. loaded modules) module) nodes) node))))
+                        (set index (+ index 1))
+                    )
+                )
+            )
+        )
+    )
+))
+
+; Reads the main file and every file it includes or imports. A missing main
+; file is reported like `ovo check` does.
+(export (fn load-program ((param path string) (param packages Packages)) Loaded (
+    (if (not (file-exists? path))
+        (do
+            (eprintln "error: cannot read '{}': No such file or directory (os error 2)" path)
+            (exit 1)
+        )
+        unit)
+    (let loaded
+        (Loaded (new-fail) (Sources (array) (array) (array)) (array) (array)
+            (package-dir packages "std") packages))
+    (let key (normalize-path path))
+    (let root (add-module loaded path key))
+    (expand-file loaded root (add-source loaded path key (read-file path)))
+    loaded
+)))

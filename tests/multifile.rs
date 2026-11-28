@@ -1,13 +1,15 @@
 //! Multi-file programs, which only the ovo compilers support (the Rust
 //! seed has neither `include` nor modules).
 //!
-//! Each directory in `tests/include/` (every version), `tests/modules/` and
-//! `tests/std/` (v1 onwards) is a program whose entry point is `main.ovo`;
+//! Each directory in `tests/include/` (v0 onwards), `tests/modules/`,
+//! `tests/std/` (v1 onwards) and `tests/macros/` (v2 onwards; only active
+//! versions run) is a program whose entry point is `main.ovo`;
 //! an optional `build.args` adds build arguments, one per line. It is built
 //! with each version's native compiler (the chain from tests/common) and
 //! run; the result must match `expected.stdout`, `expected.stderr` and
 //! `expected.status` (missing: empty, empty, 0); a version whose behavior
-//! intentionally differs has `expected.<version>.<ext>` instead. When the
+//! intentionally differs has `expected.<version>.<ext>` instead, which later
+//! versions inherit until they override it again. When the
 //! program does not compile, the build's diagnostics are the result, and
 //! `check` must report exactly the same. Since the seed cannot serve as the
 //! reference, expectations are written by `OVO_BLESS=1` (from the newest
@@ -32,15 +34,22 @@ fn read_or(path: &Path, default: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|_| default.to_string())
 }
 
-/// `expected.<version>.<ext>` when present (a version whose behavior
-/// intentionally differs), else `expected.<ext>`.
+/// The expectation for `version`: the nearest `expected.<v>.<ext>` with `v`
+/// at or before `version` in the chain (a behavior change carries over to
+/// later versions), else the shared `expected.<ext>`.
 fn expectation(case: &Path, version: &str, ext: &str) -> PathBuf {
-    let specific = case.join(format!("expected.{}.{}", version, ext));
-    if specific.exists() {
-        specific
-    } else {
-        case.join(format!("expected.{}", ext))
+    let versions = common::version_names();
+    let position = versions
+        .iter()
+        .position(|v| *v == version)
+        .expect("known version");
+    for earlier in versions[..=position].iter().rev() {
+        let specific = case.join(format!("expected.{}.{}", earlier, ext));
+        if specific.exists() {
+            return specific;
+        }
     }
+    case.join(format!("expected.{}", ext))
 }
 
 /// Whether `case` has no expectation files yet.
@@ -55,15 +64,16 @@ fn fresh(case: &Path) -> bool {
 }
 
 /// Blesses `content` for `version`: a fresh case gets shared files; an
-/// existing one keeps its shared file and records a differing result in a
-/// version-specific one.
+/// existing one keeps what it inherits when that still matches, and records
+/// a differing result in a version-specific file.
 fn bless(case: &Path, fresh: bool, version: &str, ext: &str, content: &str, default: &str) {
-    let shared = case.join(format!("expected.{}", ext));
     let specific = case.join(format!("expected.{}.{}", version, ext));
-    if fresh || read_or(&shared, default) == content {
-        write_or_remove(&shared, content, default);
-        let _ = fs::remove_file(&specific);
-    } else {
+    if fresh {
+        write_or_remove(&case.join(format!("expected.{}", ext)), content, default);
+        return;
+    }
+    let _ = fs::remove_file(&specific);
+    if read_or(&expectation(case, version, ext), default) != content {
         fs::write(&specific, content).expect("cannot write expectation");
     }
 }
@@ -91,20 +101,31 @@ fn standard_library_programs_match_their_expectations() {
     run_program_cases("tests/std", "v1");
 }
 
+#[test]
+fn macro_programs_match_their_expectations() {
+    run_program_cases("tests/macros", "v2");
+}
+
 /// Runs every case under `root` with the versions from `first` onwards.
 fn run_program_cases(root: &str, first: &str) {
     let Some(clang) = common::clang() else {
         eprintln!("skipping: clang-18 not found");
         return;
     };
-    let compilers = common::native_compilers(&clang);
+    // Active versions from `first` on in the chain.
     let all = common::version_names();
     let skip = all
         .iter()
         .position(|version| *version == first)
         .expect("known version");
-    let versions = &all[skip..];
-    let compilers = &compilers[skip..];
+    let versions: Vec<&str> = common::active_versions()
+        .into_iter()
+        .filter(|version| all.iter().position(|v| v == version).unwrap() >= skip)
+        .collect();
+    let compilers: Vec<PathBuf> = versions
+        .iter()
+        .map(|version| common::native_compiler(&clang, version))
+        .collect();
     // Expectations are blessed from the newest version only.
     let blessing = std::env::var_os("OVO_BLESS").is_some();
     let mut cases: Vec<PathBuf> = fs::read_dir(root)
@@ -115,7 +136,7 @@ fn run_program_cases(root: &str, first: &str) {
     cases.sort();
     assert!(!cases.is_empty(), "no cases in {}", root);
     let mut failures = Vec::new();
-    for (position, (version, compiler)) in versions.iter().zip(compilers).enumerate() {
+    for (position, (version, compiler)) in versions.iter().zip(&compilers).enumerate() {
         let dir = common::work_dir(&format!("{}-{}", version, root.replace('/', "-")));
         let runtime = common::runtime(version);
         let blessing = blessing && position + 1 == versions.len();

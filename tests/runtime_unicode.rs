@@ -1,10 +1,9 @@
 //! Unicode tables for the C runtime are generated from the Rust toolchain's
 //! own behavior, so the runtime matches the reference interpreter by
-//! construction. For every version this checks the committed
+//! construction. For every active version this checks the committed
 //! `compilers/<version>/runtime/ovo_unicode_data.c` is current (regenerate
-//! with `OVO_BLESS=1 cargo test --test runtime_unicode`; frozen versions are
-//! never rewritten and only warn when stale) and that the C string
-//! operations match the interpreter's builtins.
+//! with `OVO_BLESS=1 cargo test --test runtime_unicode`) and that the C
+//! string operations match the interpreter's builtins.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -147,24 +146,14 @@ fn generate() -> String {
 fn unicode_tables_are_current() {
     let generated = generate();
     let blessing = std::env::var_os("OVO_BLESS").is_some();
-    for (version, frozen) in common::VERSIONS {
+    for version in common::active_versions() {
         let path = data_path(version);
-        if blessing && !frozen {
+        if blessing {
             std::fs::write(&path, &generated).expect("cannot write unicode tables");
             continue;
         }
         let committed = std::fs::read_to_string(&path).unwrap_or_default();
         if committed == generated {
-            continue;
-        }
-        if *frozen {
-            // A frozen runtime cannot follow the toolchain; its compiled
-            // programs now differ from the seed on the affected characters.
-            eprintln!(
-                "warning: frozen {} has tables older than this toolchain (Unicode {:?})",
-                path,
-                char::UNICODE_VERSION
-            );
             continue;
         }
         panic!(
@@ -262,7 +251,7 @@ fn inputs() -> Vec<String> {
 
 #[test]
 fn string_operations_match_the_interpreter() {
-    for version in common::version_names() {
+    for version in common::active_versions() {
         check_runtime(version);
     }
 }

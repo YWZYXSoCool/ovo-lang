@@ -1,0 +1,2 @@
+(import "@std/syntax.ovo" _ *)
+(export (macro sneaky () Syntax ((quasi (import "other.ovo" o)))))

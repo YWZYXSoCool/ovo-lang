@@ -1,0 +1,2 @@
+(import "@std/syntax.ovo" _ *)
+(export (macro pair ((param a Syntax) (param b Syntax)) Syntax ((quasi (array (unquote a) (unquote b))))))

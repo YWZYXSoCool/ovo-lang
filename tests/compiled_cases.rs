@@ -1,6 +1,6 @@
 //! Execution differential test for the LLVM backend: every case in
-//! `tests/cases/` is compiled by each version's native compiler (`build
-//! --emit-llvm`; the seed -> v0 -> v1 chain is built by tests/common),
+//! `tests/cases/` is compiled by each active version's native compiler
+//! (`build --emit-llvm`; the bootstrap chain is built by tests/common),
 //! linked with that version's C runtime by clang, run, and compared with the
 //! same expectation files `tests/cases.rs` checks the interpreter against.
 //! Programs with compile errors must report them exactly like `ovo run`.
@@ -119,7 +119,6 @@ fn compiled_cases_match_the_interpreter() {
         eprintln!("skipping: clang-18 not found");
         return;
     };
-    let compilers = common::native_compilers(&clang);
     let mut paths: Vec<PathBuf> = fs::read_dir("tests/cases")
         .expect("tests/cases directory")
         .map(|entry| entry.expect("case entry").path())
@@ -130,7 +129,8 @@ fn compiled_cases_match_the_interpreter() {
         paths.retain(|path| path.to_string_lossy().contains(filter.as_str()));
     }
     let mut failed = Vec::new();
-    for (version, compiler) in common::version_names().into_iter().zip(compilers) {
+    for version in common::active_versions() {
+        let compiler = &common::native_compiler(&clang, version);
         let dir = common::work_dir(version);
         let runtime = common::runtime_objects(&clang, version, &dir);
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get());

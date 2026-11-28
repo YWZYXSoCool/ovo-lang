@@ -1,0 +1,3 @@
+tests/macros/bad-signature/main.ovo:2:1: error: macro 'bad' must take Syntax parameters (the last may be (array Syntax)) and return Syntax
+(macro bad ((param n int)) Syntax ((atom "x")))
+^

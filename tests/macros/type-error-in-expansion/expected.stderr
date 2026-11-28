@@ -1,0 +1,3 @@
+tests/macros/type-error-in-expansion/main.ovo:4:19: error: operator '+' operand type mismatch: expected string, found int
+    (println "{}" (lib.add-one "forty-one"))
+                  ^

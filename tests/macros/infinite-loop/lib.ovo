@@ -1,0 +1,5 @@
+(import "@std/syntax.ovo" _ *)
+(export (macro spin () Syntax (
+    (let n 0)
+    (while true (set n (+ n 1)))
+    (atom "0"))))

@@ -1,0 +1,172 @@
+; Reading ovos.ovo manifests.
+;
+;   (package (name "app") (version "0.1.0") (main "src/main.ovo"))
+;   (dependencies
+;       (util (path "../util"))
+;       (json (git "https://example.com/json.git" (rev "v1.2"))))
+;
+; `main` is optional (a library has none). A dependency is a local path
+; (relative to the manifest) or a git repository (`rev`: a commit, tag or
+; branch; HEAD when omitted). A package's `src/` directory is what
+; "@<name>/..." imports see.
+
+(import "@std/syntax.ovo" _ *)
+(import "@std/sexpr.ovo" _ *)
+(import "@std/io.ovo" io)
+(import "@std/paths.ovo" paths)
+(import "@std/strings.ovo" text)
+
+(export
+    (struct Dependency (
+        (field name string)
+        ; "path" or "git"
+        (field kind string)
+        ; for path: the directory, relative to the manifest; for git: the url
+        (field location string)
+        (field rev string)
+        ; the directory of the manifest declaring it
+        (field from string)
+        (field line int)))
+
+    (struct Manifest (
+        (field dir string)
+        (field file string)
+        (field name string)
+        (field version string)
+        (field main string)
+        (field dependencies (array Dependency))))
+
+    ; ok, or the error text (with file and position)
+    (struct Loaded (
+        (field ok bool)
+        (field error string)
+        (field manifest Manifest)))
+
+    (fn manifest-file ((param dir string)) string ((paths.join-path dir "ovos.ovo")))
+
+    (fn read-manifest ((param dir string)) Loaded (
+        (let file (manifest-file dir))
+        (let empty (Manifest dir file "" "" "" (array)))
+        (if (not (io.file-exists? file))
+            (return (Loaded false (+ "could not find " file) empty))
+            unit)
+        (match (read-text (io.read-file file))
+            (case ReadError (message line col)
+                (Loaded false (located file line col message) empty))
+            (case Read (forms) (interpret file empty forms))
+        )
+    ))
+
+    ; Package names: letters, digits, '-' and '_', starting with a letter.
+    (fn valid-name? ((param name string)) bool (
+        (let items (chars name))
+        (if (= (len items) 0) (return false) unit)
+        (if (not (text.ascii-letter? (at items 0))) (return false) unit)
+        (let index 0)
+        (while (< index (len items))
+            (let ch (at items index))
+            (if (or (text.ascii-alphanumeric? ch) (= ch "-") (= ch "_")) unit (return false))
+            (set index (+ index 1)))
+        true
+    ))
+)
+
+(fn located ((param file string) (param line int) (param col int) (param message string)) string (
+    (+ file ":" (str line) ":" (str col) ": error: " message)
+))
+
+(fn problem ((param m Manifest) (param node Syntax) (param message string)) Loaded (
+    (let loc (loc-of node))
+    (Loaded false (located (. m file) (. loc line) (. loc col) message) m)
+))
+
+; (key "value") -> "value", or "" when the form is not that shape.
+(fn string-entry ((param node Syntax) (param key string)) string (
+    (let items (items-of node))
+    (if (and (= (len items) 2) (= (text-of (at items 0)) key) (string-node? (at items 1)))
+        (text-of (at items 1))
+        "")
+))
+
+(fn interpret ((param file string) (param m Manifest) (param forms (array Syntax))) Loaded (
+    (let seen-package false)
+    (let index 0)
+    (while (< index (len forms))
+        (let form (at forms index))
+        (let items (items-of form))
+        (let head (if (> (len items) 0) (text-of (at items 0)) ""))
+        (match head
+            (case "package"
+                (if seen-package (return (problem m form "more than one (package ...)")) unit)
+                (set seen-package true)
+                (let k 1)
+                (while (< k (len items))
+                    (let entry (at items k))
+                    (let key (text-of (at (items-of entry) 0)))
+                    (let value (string-entry entry key))
+                    (if (= value "")
+                        (return (problem m entry "expected (name \"...\"), (version \"...\") or (main \"...\")"))
+                        unit)
+                    (match key
+                        (case "name" (set-field m name value))
+                        (case "version" (set-field m version value))
+                        (case "main" (set-field m main value))
+                        (else (return (problem m entry (+ "unknown package field '" key "'"))))
+                    )
+                    (set k (+ k 1)))
+                (if (not (valid-name? (. m name)))
+                    (return (problem m form "package needs (name \"...\"): letters, digits, '-' and '_'"))
+                    unit)
+                (if (= (. m version) "") (return (problem m form "package needs (version \"...\")")) unit)
+            )
+            (case "dependencies"
+                (let k 1)
+                (while (< k (len items))
+                    (let result (read-dependency m (at items k)))
+                    (if (not (. result ok)) (return result) unit)
+                    (set k (+ k 1)))
+            )
+            (else (return (problem m form "expected (package ...) or (dependencies ...)")))
+        )
+        (set index (+ index 1)))
+    (if seen-package
+        (Loaded true "" m)
+        (Loaded false (located file 1 1 "missing (package ...)") m))
+))
+
+(fn read-dependency ((param m Manifest) (param entry Syntax)) Loaded (
+    (let items (items-of entry))
+    (let usage "a dependency is (name (path \"dir\")) or (name (git \"url\" [(rev \"r\")]))")
+    (if (not (= (len items) 2)) (return (problem m entry usage)) unit)
+    (let name (text-of (at items 0)))
+    (if (not (valid-name? name)) (return (problem m entry (+ "invalid package name '" name "'"))) unit)
+    (let source (items-of (at items 1)))
+    (let kind (if (> (len source) 0) (text-of (at source 0)) ""))
+    (let line (. (loc-of entry) line))
+    (let index 0)
+    (while (< index (len (. m dependencies)))
+        (if (= (. (at (. m dependencies) index) name) name)
+            (return (problem m entry (+ "dependency '" name "' is listed more than once")))
+            unit)
+        (set index (+ index 1)))
+    (match kind
+        (case "path"
+            (if (not (and (= (len source) 2) (string-node? (at source 1)))) (return (problem m entry usage)) unit)
+            (push (. m dependencies) (Dependency name "path" (text-of (at source 1)) "" (. m dir) line))
+        )
+        (case "git"
+            (if (or (< (len source) 2) (> (len source) 3) (not (string-node? (at source 1))))
+                (return (problem m entry usage))
+                unit)
+            (let rev "HEAD")
+            (if (= (len source) 3)
+                (do
+                    (set rev (string-entry (at source 2) "rev"))
+                    (if (= rev "") (return (problem m entry usage)) unit))
+                unit)
+            (push (. m dependencies) (Dependency name "git" (text-of (at source 1)) rev (. m dir) line))
+        )
+        (else (return (problem m entry usage)))
+    )
+    (Loaded true "" m)
+))

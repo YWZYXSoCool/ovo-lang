@@ -1,0 +1,3 @@
+tests/macros/recursive-expansion/main.ovo:2:19: error: macro expansion is nested too deeply (does 'forever' expand to itself?)
+(fn main () Unit ((forever 1)))
+                  ^

@@ -1,0 +1,4 @@
+(import "@std/syntax.ovo" _ *)
+(export (macro second ((param form Syntax)) Syntax (
+    (at (items-of form) 1)
+)))
