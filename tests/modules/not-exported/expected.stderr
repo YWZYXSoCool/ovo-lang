@@ -1,0 +1,3 @@
+tests/modules/not-exported/main.ovo:2:33: error: 'secret' is not exported by module 'lib'
+(fn main () Unit ((println "{}" (lib.secret))))
+                                ^

@@ -1,0 +1,23 @@
+; @std/io.ovo: files and processes.
+
+(export
+    (decl read-file ((param path string)) string)
+    (decl write-file ((param path string) (param text string)) Unit)
+    (decl append-file ((param path string) (param text string)) Unit)
+    (decl read-lines ((param path string)) (array string))
+    (decl file-exists? ((param path string)) bool)
+    (decl remove-file ((param path string)) Unit)
+    (decl run-process ((param program string) (param args (array string))) int)
+
+    ; Writes `lines`, each followed by "\n".
+    (fn write-lines ((param path string) (param items (array string))) Unit (
+        (let parts (array string) (array))
+        (let index 0)
+        (while (< index (len items))
+            (push parts (at items index))
+            (push parts "\n")
+            (set index (+ index 1))
+        )
+        (write-file path (join parts ""))
+    ))
+)

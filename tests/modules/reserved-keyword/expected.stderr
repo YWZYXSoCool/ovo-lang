@@ -1,0 +1,3 @@
+tests/modules/reserved-keyword/main.ovo:1:5: error: 'import' is reserved and cannot be used as a function name
+(fn import () Unit ())
+    ^

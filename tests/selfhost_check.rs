@@ -1,6 +1,9 @@
-//! Differential tests: `compilers/v0/compiler.ovo check` (the self-hosted front end, run
-//! by the reference interpreter) must produce exactly the diagnostics and exit
-//! status of the Rust front end.
+//! Differential tests: `check` in the self-hosted front ends must produce
+//! exactly the diagnostics and exit status of the Rust front end. Every
+//! source is checked by v0 run by the reference interpreter and, when clang
+//! is available, by each version's native compiler (built by tests/common).
+
+mod common;
 
 use std::fs;
 use std::path::PathBuf;
@@ -50,18 +53,53 @@ fn selfhost(path: &str) -> (String, i32) {
     )
 }
 
+/// Native compilers of every version (empty without clang).
+fn natives() -> &'static [PathBuf] {
+    static NONE: [PathBuf; 0] = [];
+    match common::clang() {
+        Some(clang) => common::native_compilers(&clang),
+        None => &NONE,
+    }
+}
+
+/// What every self-hosted `check` reports for `path`, labeled.
+fn all_selfhost(path: &str) -> Vec<(String, (String, i32))> {
+    let mut results = vec![("v0 (interpreted)".to_string(), selfhost(path))];
+    for (version, compiler) in common::version_names().into_iter().zip(natives()) {
+        let output = std::process::Command::new(compiler)
+            .args(["check", path])
+            .output()
+            .expect("cannot run native compiler");
+        assert!(
+            output.stdout.is_empty(),
+            "{} check wrote to stdout",
+            version
+        );
+        results.push((
+            format!("{} (native)", version),
+            (
+                String::from_utf8_lossy(&output.stderr).to_string(),
+                output.status.code().unwrap_or(-1),
+            ),
+        ));
+    }
+    results
+}
+
 fn assert_same(source: &str) {
     let path = temp_path();
     fs::write(&path, source).expect("cannot write temp file");
     let display = path.to_string_lossy().to_string();
     let expected = reference(&display, source);
-    let actual = selfhost(&display);
+    let results = all_selfhost(&display);
     let _ = fs::remove_file(&path);
-    assert_eq!(
-        actual, expected,
-        "diagnostics differ for source:\n{}",
-        source
-    );
+    for (label, actual) in results {
+        assert_eq!(
+            actual, expected,
+            "{}: diagnostics differ for source:\n{}",
+            label, source
+        );
+    }
 }
 
 fn assert_all(sources: &[&str]) {
@@ -722,5 +760,7 @@ fn missing_file_matches_the_cli() {
     let display = path.to_string_lossy().to_string();
     let error = fs::read_to_string(&path).expect_err("temp file should not exist");
     let expected = format!("error: cannot read '{}': {}\n", display, error);
-    assert_eq!(selfhost(&display), (expected, 1));
+    for (label, actual) in all_selfhost(&display) {
+        assert_eq!(actual, (expected.clone(), 1), "{}", label);
+    }
 }

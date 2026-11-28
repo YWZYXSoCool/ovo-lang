@@ -1,0 +1,3 @@
+(export
+    (struct Point ((field x int)))
+    (fn make () Point ((Point 1))))

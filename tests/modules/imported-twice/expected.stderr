@@ -1,0 +1,3 @@
+tests/modules/imported-twice/main.ovo:2:9: error: module 'tests/modules/imported-twice/lib.ovo' is imported more than once in this module
+(import "./lib.ovo" two)
+        ^

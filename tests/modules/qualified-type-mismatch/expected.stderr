@@ -1,0 +1,3 @@
+tests/modules/qualified-type-mismatch/main.ovo:2:59: error: type mismatch: expected int, found lib.Point
+(fn main () Unit ((let p lib.Point (lib.make)) (let q int p)))
+                                                          ^

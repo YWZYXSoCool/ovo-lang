@@ -1,0 +1,3 @@
+tests/modules/decl-wrong-arity/main.ovo:2:33: error: function 'strings.upper' expects 1 argument(s), found 2
+(fn main () Unit ((println "{}" (text.upper "a" "b"))))
+                                ^

@@ -1,0 +1,3 @@
+tests/modules/std-private-helper/main.ovo:2:33: error: 'matches-at' is not exported by module 'text'
+(fn main () Unit ((println "{}" (text.matches-at (array) (array) 0))))
+                                ^

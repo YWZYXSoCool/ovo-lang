@@ -1,0 +1,9 @@
+; Two modules each define Point and make; no conflict, values show short names.
+(import "a.ovo" a)
+(import "b.ovo" b)
+
+(struct Point ((field label string)))
+
+(fn main () Unit (
+    (println "{} {} {}" (a.make) (b.make) (Point "root"))
+))

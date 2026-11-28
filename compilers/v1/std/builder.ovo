@@ -1,0 +1,18 @@
+; @std/builder.ovo: build a string from pieces without repeated `+`.
+
+(export
+    (struct Builder ((field parts (array string))))
+
+    (fn new () Builder ((Builder (array))))
+
+    (fn add ((param builder Builder) (param text string)) Unit (
+        (push (. builder parts) text)
+    ))
+
+    (fn add-line ((param builder Builder) (param text string)) Unit (
+        (push (. builder parts) text)
+        (push (. builder parts) "\n")
+    ))
+
+    (fn build ((param builder Builder)) string ((join (. builder parts) "")))
+)

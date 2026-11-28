@@ -1,0 +1,2 @@
+(import "odd.ovo" odd)
+(export (fn even? ((param n int)) bool ((if (= n 0) true (odd.odd? (- n 1))))))

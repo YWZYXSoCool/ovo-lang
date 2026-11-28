@@ -1,0 +1,4 @@
+--link
+-Icompilers/v1/runtime
+--link
+tests/modules/extern-c/impl.c

@@ -1,0 +1,3 @@
+tests/modules/import-conflict/main.ovo:1:1: error: 'f' imported from 'tests/modules/import-conflict/lib.ovo' conflicts with a definition in this module
+(import "lib.ovo" _ (f))
+^

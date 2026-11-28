@@ -1,0 +1,3 @@
+(import "lib.ovo" one)
+(import "./lib.ovo" two)
+(fn main () Unit ())

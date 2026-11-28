@@ -1,0 +1,20 @@
+; Qualified access to functions, types, constructors and match patterns.
+(import "geo/shapes.ovo" shapes)
+
+(fn describe ((param s shapes.Shape)) string (
+    (match s
+        (case shapes.Circle (r) (+ "circle " (str r)))
+        (case shapes.Rect (a b) (+ "rect from " (str a) " to " (str b)))
+        (case shapes.Dot () "dot"))
+))
+
+(fn main () Unit (
+    (let all (array shapes.Shape) (array (shapes.Circle 2) (shapes.Rect (shapes.Point 0 0) (shapes.Point 3 4)) (shapes.Dot)))
+    (let i 0)
+    (while (< i (len all))
+        (println "{} | {} | area {}" (describe (at all i)) (at all i) (shapes.area (at all i)))
+        (set i (+ i 1)))
+    (let p (shapes.Point 1 2))
+    (set-field p x 5)
+    (println "{} {}" p (. p x))
+))

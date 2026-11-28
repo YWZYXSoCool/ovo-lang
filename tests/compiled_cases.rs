@@ -1,62 +1,19 @@
 //! Execution differential test for the LLVM backend: every case in
-//! `tests/cases/` is compiled by `compilers/v0/compiler.ovo build --emit-llvm` (run by the reference
-//! interpreter), linked with the C runtime by clang, run, and compared with
-//! the same expectation files `tests/cases.rs` checks the interpreter
-//! against. Programs with compile errors must report them exactly like
-//! `ovo run`.
+//! `tests/cases/` is compiled by each version's native compiler (`build
+//! --emit-llvm`; the seed -> v0 -> v1 chain is built by tests/common),
+//! linked with that version's C runtime by clang, run, and compared with the
+//! same expectation files `tests/cases.rs` checks the interpreter against.
+//! Programs with compile errors must report them exactly like `ovo run`.
 //!
 //! `build` exits with status 2 for features the backend does not support
 //! yet; those cases are listed as skipped rather than failed. Skipped
 //! entirely when clang-18 is unavailable (set OVO_CLANG to use another).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-const RUNTIME_SOURCES: &[&str] = &[
-    "compilers/v0/runtime/ovort.c",
-    "compilers/v0/runtime/ovo_float.c",
-    "compilers/v0/runtime/ovo_string.c",
-    "compilers/v0/runtime/ovo_unicode_data.c",
-];
-
-fn clang() -> Option<String> {
-    let clang = std::env::var("OVO_CLANG").unwrap_or_else(|_| "clang-18".to_string());
-    Command::new(&clang).arg("--version").output().ok()?;
-    Some(clang)
-}
-
-fn work_dir() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("compiled_cases");
-    fs::create_dir_all(&dir).expect("cannot create work directory");
-    dir
-}
-
-fn build_runtime(clang: &str, dir: &Path) -> Vec<PathBuf> {
-    RUNTIME_SOURCES
-        .iter()
-        .map(|source| {
-            let object = dir.join(Path::new(source).with_extension("o").file_name().unwrap());
-            let status = Command::new(clang)
-                .args([
-                    "-std=c11",
-                    "-O2",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-Icompilers/v0/runtime",
-                    "-c",
-                ])
-                .arg(source)
-                .arg("-o")
-                .arg(&object)
-                .status()
-                .expect("cannot run clang");
-            assert!(status.success(), "cannot compile {}", source);
-            object
-        })
-        .collect()
-}
 
 fn read_optional(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
@@ -100,17 +57,17 @@ fn compare(path: &Path, stdout: &str, stderr: &str, status: i32) -> Outcome {
     }
 }
 
-fn run_case(clang: &str, runtime: &[PathBuf], dir: &Path, path: &Path) -> Outcome {
+fn run_case(clang: &str, compiler: &Path, runtime: &[PathBuf], dir: &Path, path: &Path) -> Outcome {
     let name = path.file_stem().unwrap().to_string_lossy().to_string();
     let ir = dir.join(format!("{}.ll", name));
-    let build = Command::new(env!("CARGO_BIN_EXE_ovo"))
-        .args(["run", "compilers/v0/compiler.ovo", "build"])
+    let build = Command::new(compiler)
+        .arg("build")
         .arg(path)
         .arg("-o")
         .arg(&ir)
         .arg("--emit-llvm")
         .output()
-        .expect("cannot run compiler.ovo");
+        .expect("cannot run the compiler");
     let build_stdout = String::from_utf8_lossy(&build.stdout).to_string();
     let build_stderr = String::from_utf8_lossy(&build.stderr).to_string();
     match build.status.code() {
@@ -158,60 +115,67 @@ fn run_case(clang: &str, runtime: &[PathBuf], dir: &Path, path: &Path) -> Outcom
 
 #[test]
 fn compiled_cases_match_the_interpreter() {
-    let Some(clang) = clang() else {
+    let Some(clang) = common::clang() else {
         eprintln!("skipping: clang-18 not found");
         return;
     };
-    let dir = work_dir();
-    let runtime = build_runtime(&clang, &dir);
+    let compilers = common::native_compilers(&clang);
     let mut paths: Vec<PathBuf> = fs::read_dir("tests/cases")
         .expect("tests/cases directory")
         .map(|entry| entry.expect("case entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "ovo"))
         .collect();
     paths.sort();
-    let filter = std::env::var("OVO_CASE").ok();
-    if let Some(filter) = &filter {
+    if let Ok(filter) = std::env::var("OVO_CASE") {
         paths.retain(|path| path.to_string_lossy().contains(filter.as_str()));
     }
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let outcomes: Vec<(PathBuf, Outcome)> = std::thread::scope(|scope| {
-        let chunks: Vec<&[PathBuf]> = paths.chunks(paths.len().div_ceil(workers).max(1)).collect();
-        let handles: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| {
-                let (clang, runtime, dir) = (&clang, &runtime, &dir);
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|path| (path.clone(), run_case(clang, runtime, dir, path)))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().unwrap())
-            .collect()
-    });
-    let mut passed = 0;
-    let mut skipped = Vec::new();
     let mut failed = Vec::new();
-    for (path, outcome) in outcomes {
-        match outcome {
-            Outcome::Pass => passed += 1,
-            Outcome::Skip(reason) => skipped.push(format!("{}: {}", path.display(), reason)),
-            Outcome::Fail(reason) => failed.push(format!("{}:\n  {}", path.display(), reason)),
+    for (version, compiler) in common::version_names().into_iter().zip(compilers) {
+        let dir = common::work_dir(version);
+        let runtime = common::runtime_objects(&clang, version, &dir);
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let outcomes: Vec<(PathBuf, Outcome)> = std::thread::scope(|scope| {
+            let chunks: Vec<&[PathBuf]> =
+                paths.chunks(paths.len().div_ceil(workers).max(1)).collect();
+            let handles: Vec<_> = chunks
+                .into_iter()
+                .map(|chunk| {
+                    let (clang, runtime, dir) = (&clang, &runtime, &dir);
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|path| {
+                                (path.clone(), run_case(clang, compiler, runtime, dir, path))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let mut passed = 0;
+        let mut skipped = Vec::new();
+        for (path, outcome) in outcomes {
+            match outcome {
+                Outcome::Pass => passed += 1,
+                Outcome::Skip(reason) => skipped.push(format!("{}: {}", path.display(), reason)),
+                Outcome::Fail(reason) => {
+                    failed.push(format!("[{}] {}:\n  {}", version, path.display(), reason))
+                }
+            }
         }
-    }
-    eprintln!(
-        "compiled cases: {} passed, {} skipped, {} failed",
-        passed,
-        skipped.len(),
-        failed.len()
-    );
-    for line in &skipped {
-        eprintln!("  skipped {}", line);
+        eprintln!(
+            "compiled cases ({}): {} passed, {} skipped",
+            version,
+            passed,
+            skipped.len()
+        );
+        for line in &skipped {
+            eprintln!("  skipped {}", line);
+        }
     }
     assert!(
         failed.is_empty(),

@@ -1,0 +1,3 @@
+tests/modules/underscore-as-value/main.ovo:1:33: error: '_' discards a value and cannot be used as one
+(fn main () Unit ((println "{}" _)))
+                                ^

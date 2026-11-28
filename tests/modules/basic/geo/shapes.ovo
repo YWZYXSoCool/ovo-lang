@@ -1,0 +1,13 @@
+(export
+    (struct Point ((field x int) (field y int)))
+    (enum Shape ((case Circle int) (case Rect Point Point) (case Dot)))
+    (fn area ((param s Shape)) int (
+        (match s
+            (case Circle (r) (* 3 (square r)))
+            (case Rect (a b) (* (- (. b x) (. a x)) (- (. b y) (. a y))))
+            (case Dot () 0))
+    ))
+)
+
+; private helper
+(fn square ((param n int)) int ((* n n)))

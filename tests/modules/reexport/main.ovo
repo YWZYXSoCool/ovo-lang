@@ -1,0 +1,7 @@
+; mid.ovo re-exports names it imported, qualified and unqualified.
+(import "mid.ovo" mid)
+
+(fn main () Unit (
+    (println "{} {} {}" (mid.base-value) (mid.helper) (mid.Tag 7))
+    (println "{}" (mid.own))
+))

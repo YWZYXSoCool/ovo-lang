@@ -1,0 +1,81 @@
+; @std/sort.ovo: in-place sorting (stable merge sort) and binary search.
+
+(export
+    (fn sort-ints! ((param items (array int))) Unit (
+        (let scratch (slice items 0 (len items)))
+        (merge-ints items scratch 0 (len items))
+    ))
+
+    (fn sort-strings! ((param items (array string))) Unit (
+        (let scratch (slice items 0 (len items)))
+        (merge-strings items scratch 0 (len items))
+    ))
+
+    ; Index of `target` in ascending `items`, or -1.
+    (fn search-int ((param items (array int)) (param target int)) int (
+        (let low 0)
+        (let high (- (len items) 1))
+        (while (<= low high)
+            (let middle (+ low (/ (- high low) 2)))
+            (let value (at items middle))
+            (if (= value target) (return middle) unit)
+            (if (< value target) (set low (+ middle 1)) (set high (- middle 1)))
+        )
+        -1
+    ))
+)
+
+; Sorts items[start, end) using scratch (same length) as working space.
+(fn merge-ints ((param items (array int)) (param scratch (array int)) (param start int) (param end int)) Unit (
+    (if (< (- end start) 2) (return) unit)
+    (let middle (+ start (/ (- end start) 2)))
+    (merge-ints items scratch start middle)
+    (merge-ints items scratch middle end)
+    (let left start)
+    (let right middle)
+    (let out start)
+    (while (< out end)
+        (if (and (< left middle) (or (>= right end) (<= (at items left) (at items right))))
+            (do
+                (set-at scratch out (at items left))
+                (set left (+ left 1))
+            )
+            (do
+                (set-at scratch out (at items right))
+                (set right (+ right 1))
+            ))
+        (set out (+ out 1))
+    )
+    (set out start)
+    (while (< out end)
+        (set-at items out (at scratch out))
+        (set out (+ out 1))
+    )
+))
+
+(fn merge-strings ((param items (array string)) (param scratch (array string)) (param start int) (param end int)) Unit (
+    (if (< (- end start) 2) (return) unit)
+    (let middle (+ start (/ (- end start) 2)))
+    (merge-strings items scratch start middle)
+    (merge-strings items scratch middle end)
+    (let left start)
+    (let right middle)
+    (let out start)
+    (while (< out end)
+        (if (and (< left middle) (or (>= right end) (<= (at items left) (at items right))))
+            (do
+                (set-at scratch out (at items left))
+                (set left (+ left 1))
+            )
+            (do
+                (set-at scratch out (at items right))
+                (set right (+ right 1))
+            ))
+        (set out (+ out 1))
+    )
+    (set out start)
+    (while (< out end)
+        (set-at items out (at scratch out))
+        (set out (+ out 1))
+    )
+))

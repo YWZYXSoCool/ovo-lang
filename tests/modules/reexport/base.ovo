@@ -1,0 +1,3 @@
+(export
+    (fn base-value () int (42))
+    (enum Wrapped ((case Tag int))))

@@ -14,17 +14,15 @@
 //! compilers/<version>` is empty). Skipped when clang-18 is unavailable (set
 //! OVO_CLANG to use another clang).
 
+mod common;
+
+use common::VERSIONS;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Every version in chain order; `frozen` ones may no longer change.
-const VERSIONS: &[(&str, bool)] = &[("v0", true)];
-
 fn clang() -> Option<String> {
-    let clang = std::env::var("OVO_CLANG").unwrap_or_else(|_| "clang-18".to_string());
-    Command::new(&clang).arg("--version").output().ok()?;
-    Some(clang)
+    common::clang()
 }
 
 /// A compiler in the chain: the seed running a source file, or a binary.

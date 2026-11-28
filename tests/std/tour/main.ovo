@@ -1,0 +1,48 @@
+; One tour through every standard library module.
+(import "@std/strings.ovo" text)
+(import "@std/builder.ovo" builder)
+(import "@std/math.ovo" math)
+(import "@std/sort.ovo" _ (sort-ints! sort-strings! search-int))
+(import "@std/maps.ovo" maps)
+(import "@std/paths.ovo" paths)
+(import "@std/io.ovo" io)
+
+(fn main () Unit (
+    ; strings: declared builtins and ovo-written helpers
+    (println "{} {} [{}]" (text.upper "straße") (text.lower "ΑΣ") (text.trim "  x  "))
+    (println "{} {} {}" (text.index-of "héllo wörld" "wö") (text.index-of "abc" "z") (text.find-from "abab" "ab" 1))
+    (println "[{}] [{}] {}" (text.pad-left "7" 3 "0") (text.pad-right "ab" 4 ".") (text.reverse "añb"))
+    (println "{} {}" (text.lines "a\r\nb\n\nc\n") (text.substring "héllo" 1 3))
+    (println "{} {} {}" (text.ascii-digit? "7") (text.ascii-letter? "é") (text.split "a,b" ","))
+    ; builder
+    (let b (builder.new))
+    (builder.add b "x=")
+    (builder.add-line b "1")
+    (builder.add b "y=2")
+    (println "{}" (builder.build b))
+    ; math
+    (println "{} {} {} {}" (math.gcd -12 18) (math.pow 2 10) (math.clamp 15 0 10) (math.sign -3))
+    (println "{} {} {}" (math.to-hex 255) (math.to-binary 5) (math.parse-int "-42"))
+    ; sort
+    (let numbers (array 5 3 9 1 3))
+    (sort-ints! numbers)
+    (let words (array "pear" "apple" "fig"))
+    (sort-strings! words)
+    (println "{} {} {} {}" numbers words (search-int numbers 9) (search-int numbers 4))
+    ; maps
+    (let ages (maps.new-int-map))
+    (maps.int-set! ages "ann" 31)
+    (maps.int-set! ages "bob" 25)
+    (maps.int-set! ages "ann" 32)
+    (maps.int-remove! ages "bob")
+    (println "{} {} {}" (maps.int-get ages "ann" 0) (maps.int-get ages "bob" -1) (maps.int-has? ages "bob"))
+    ; paths
+    (println "{} {} {} {}" (paths.normalize "a/./b/../c//d") (paths.directory "x/y/z.ovo") (paths.file-name "x/y/z.ovo") (paths.extension "x/y/z.tar.gz"))
+    (println "{} {}" (paths.join-path "dir" "f.ovo") (paths.join-path "dir" "/abs"))
+    ; io
+    (let path "target/ovo-std-tour.txt")
+    (io.write-lines path (array "one" "two"))
+    (println "{} {}" (io.read-lines path) (io.file-exists? path))
+    (io.remove-file path)
+    (println "{}" (io.run-process "true" (array)))
+))

@@ -1,0 +1,3 @@
+(import "lib.ovo" lib)
+(export lib.missing)
+(fn main () Unit ())

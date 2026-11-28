@@ -1,0 +1,7 @@
+(import "lib/pick.ovo" pick)
+
+(fn main () Unit (
+    (println "{}" (pick.first (array 9)))
+    (let empty (array int) (array))
+    (println "{}" (pick.first empty))
+))

@@ -1,0 +1,452 @@
+; LLVM backend: values, types, constants, scopes and functions.
+
+; ---------------------------------------------------------------------------
+; LLVM backend: typed AST -> LLVM IR text, linked against
+; compilers/v1/runtime/libovort.a.
+;
+; The ABI is documented in compilers/v1/runtime/ovort.h and docs/bootstrap.md 5.1. Every
+; local lives in an entry-block alloca and every value crossing a join point
+; (if/match results, short-circuit operators) goes through one, so no phi
+; nodes are needed; LLVM's mem2reg promotes them. An expression of type `!`
+; ends its block (ret/unreachable) and code after it continues in a fresh,
+; unreachable block, where its value is `poison`.
+; ---------------------------------------------------------------------------
+
+(struct Val (
+    (field text string)
+    (field ty Ty)
+))
+
+(struct GenScope (
+    (field names (array string))
+    (field slots (array string))
+    (field tys (array Ty))
+))
+
+(struct Gen (
+    (field cx Checker)
+    (field path string)
+    (field lines (array string))
+    (field allocas (array string))
+    (field globals (array string))
+    (field functions (array string))
+    (field next-id int)
+    (field literals (array string))
+    (field scopes (array GenScope))
+    (field ret Ty)
+    (field show-queue (array Ty))
+    (field show-done (array string))
+    (field eq-queue (array Ty))
+    (field eq-done (array string))
+    (field failed bool)
+    (field message string)
+))
+
+(fn unsupported ((param g Gen) (param what string)) Unit (
+    (if (. g failed)
+        unit
+        (do
+            (set-field g failed true)
+            (set-field g message (+ "unsupported by the LLVM backend: " what))
+        ))
+))
+
+(fn ins ((param g Gen) (param line string)) Unit (
+    (push (. g lines) (+ "  " line))
+))
+
+(fn fresh-id ((param g Gen)) string (
+    (set-field g next-id (+ (. g next-id) 1))
+    (str (. g next-id))
+))
+
+(fn tmp ((param g Gen)) string (
+    (+ "%t" (fresh-id g))
+))
+
+(fn new-label ((param g Gen) (param prefix string)) string (
+    (+ prefix "." (fresh-id g))
+))
+
+(fn place-label ((param g Gen) (param name string)) Unit (
+    (push (. g lines) (+ name ":"))
+))
+
+; Ends the current block with `terminator` and opens an unreachable one so
+; code after a diverging expression stays well formed.
+(fn terminate ((param g Gen) (param terminator string)) Unit (
+    (ins g terminator)
+    (place-label g (new-label g "dead"))
+))
+
+(fn val ((param text string) (param ty Ty)) Val (
+    (if (never? ty) (Val "poison" ty) (Val text ty))
+))
+
+(fn unit-val () Val (
+    (Val "0" (TyUnit))
+))
+
+; --- types -------------------------------------------------------------------
+
+(fn ll-type ((param ty Ty)) string (
+    (match ty
+        (case TyInt () "i64")
+        (case TyFloat () "double")
+        (case TyBool () "i1")
+        (case TyUnit () "i8")
+        (case TyNever () "i8")
+        (else "ptr")
+    )
+))
+
+(fn ll-size ((param ty Ty)) string (
+    (match ty
+        (case TyBool () "1")
+        (case TyUnit () "1")
+        (case TyNever () "1")
+        (else "8")
+    )
+))
+
+(fn ll-ret-type ((param ty Ty)) string (
+    (if (= ty (TyUnit)) "void" (ll-type ty))
+))
+
+(fn struct-ll-name ((param name string)) string (
+    (+ "%\"struct." name "\"")
+))
+
+(fn variant-ll-name ((param enum-name string) (param variant string)) string (
+    (+ "%\"enum." enum-name "." variant "\"")
+))
+
+; Name fragment identifying a type in generated helper names.
+(fn mangle ((param ty Ty)) string (
+    (match ty
+        (case TyInt () "int")
+        (case TyFloat () "float")
+        (case TyBool () "bool")
+        (case TyString () "string")
+        (case TyUnit () "unit")
+        (case TyNever () "never")
+        (case TyArray (inner) (+ "array." (mangle inner)))
+        (case TyStruct (name) (+ "s." name))
+        (case TyEnum (name) (+ "e." name))
+    )
+))
+
+; Comma-separated LLVM types of `tys`.
+(fn ll-type-list ((param tys (array Ty))) string (
+    (let parts (array string) (array))
+    (let index 0)
+    (while (< index (len tys))
+        (push parts (ll-type (at tys index)))
+        (set index (+ index 1))
+    )
+    (join parts ", ")
+))
+
+; --- constants -----------------------------------------------------------------
+
+(fn hex-digits ((param value int) (param width int)) string (
+    (let digits (chars "0123456789ABCDEF"))
+    (let parts (array string) (array))
+    (let rest value)
+    (let index 0)
+    (while (< index width)
+        (insert parts 0 (at digits (% rest 16)))
+        (set rest (/ rest 16))
+        (set index (+ index 1))
+    )
+    (join parts "")
+))
+
+; LLVM IR spells doubles as their IEEE-754 bit pattern in hex. ovo has no
+; bit casts, so the fields are derived with exact scaling by two.
+(fn float-literal ((param value float)) string (
+    (if (= value (/ 1.0 0.0)) (return "0x7FF0000000000000") unit)
+    (if (= value (/ -1.0 0.0)) (return "0xFFF0000000000000") unit)
+    (let sign 0)
+    (let magnitude value)
+    (if (or (< value 0.0) (and (= value 0.0) (< (/ 1.0 value) 0.0)))
+        (do
+            (set sign 1)
+            (set magnitude (- value))
+        )
+        unit)
+    (if (= magnitude 0.0) (return (+ "0x" (hex-digits (* sign 2048) 3) "0000000000000")) unit)
+    (let exponent 0)
+    (while (>= magnitude 2.0)
+        (set magnitude (/ magnitude 2.0))
+        (set exponent (+ exponent 1))
+    )
+    (while (< magnitude 1.0)
+        (set magnitude (* magnitude 2.0))
+        (set exponent (- exponent 1))
+    )
+    (let biased (+ exponent 1023))
+    (let mantissa 0)
+    (if (<= biased 0)
+        (do
+            ; subnormal: value = mantissa * 2^-1074
+            (let scaled magnitude)
+            (let shift (+ exponent 1074))
+            (while (> shift 0)
+                (set scaled (* scaled 2.0))
+                (set shift (- shift 1))
+            )
+            (set mantissa (to-int scaled))
+            (set biased 0)
+        )
+        (do
+            (let fraction (- magnitude 1.0))
+            (let bit 0)
+            (while (< bit 52)
+                (set fraction (* fraction 2.0))
+                (set bit (+ bit 1))
+            )
+            (set mantissa (to-int fraction))
+        ))
+    (+ "0x" (hex-digits (+ (* sign 2048) biased) 3) (hex-digits mantissa 13))
+))
+
+; Bytes of `text` escaped for an LLVM c"..." string.
+(fn ll-escape ((param text string)) string (
+    (let parts (array string) (array))
+    (let items (bytes text))
+    (let index 0)
+    (while (< index (len items))
+        (let byte (at items index))
+        (if (and (>= byte 32) (< byte 127) (not (= byte 34)) (not (= byte 92)))
+            (push parts (chr byte))
+            (push parts (+ "\\" (hex-digits byte 2))))
+        (set index (+ index 1))
+    )
+    (join parts "")
+))
+
+; Global holding the OvoStr for `text`; identical literals share one global.
+(fn string-literal ((param g Gen) (param text string)) string (
+    (let index (index-of (. g literals) text))
+    (if (>= index 0) (return (+ "@str." (str index))) unit)
+    (let name (+ "@str." (str (len (. g literals)))))
+    (push (. g literals) text)
+    (let size (str (+ (len (bytes text)) 1)))
+    (push (. g globals)
+        (+ name " = private unnamed_addr constant { i64, i64, [" size " x i8] } { i64 "
+            (str (len (bytes text))) ", i64 " (str (len text)) ", [" size " x i8] c\""
+            (ll-escape text) "\\00\" }, align 8"))
+    name
+))
+
+; Global C string `text` (function names for the call trace).
+(fn c-string ((param g Gen) (param name string) (param text string)) Unit (
+    (push (. g globals)
+        (+ name " = private unnamed_addr constant [" (str (+ (len (bytes text)) 1))
+            " x i8] c\"" (ll-escape text) "\\00\""))
+))
+
+(fn span-args ((param span Span)) string (
+    (+ "i64 " (str (. span line)) ", i64 " (str (. span col)))
+))
+
+; --- scopes ----------------------------------------------------------------------
+
+(fn gen-push-scope ((param g Gen)) Unit (
+    (push (. g scopes) (GenScope (array) (array) (array)))
+))
+
+(fn gen-pop-scope ((param g Gen)) Unit (
+    (remove (. g scopes) (- (len (. g scopes)) 1))
+))
+
+; New entry-block slot holding a value of type `ty`.
+(fn new-slot ((param g Gen) (param ty Ty)) string (
+    (let slot (+ "%v" (fresh-id g)))
+    (push (. g allocas) (+ "  " slot " = alloca " (ll-type ty)))
+    slot
+))
+
+(fn bind ((param g Gen) (param name string) (param ty Ty) (param value Val)) Unit (
+    (if (= name "_") (return) unit)
+    (let slot (new-slot g ty))
+    (ins g (+ "store " (ll-type ty) " " (. value text) ", ptr " slot))
+    (let scope (at (. g scopes) (- (len (. g scopes)) 1)))
+    (push (. scope names) name)
+    (push (. scope slots) slot)
+    (push (. scope tys) ty)
+))
+
+; Slot of the innermost binding of `name` (as "slot", with its type).
+(fn find-binding ((param g Gen) (param name string)) Val (
+    (let scope-index (- (len (. g scopes)) 1))
+    (while (>= scope-index 0)
+        (let scope (at (. g scopes) scope-index))
+        (let index (- (len (. scope names)) 1))
+        (while (>= index 0)
+            (if (= (at (. scope names) index) name)
+                (return (Val (at (. scope slots) index) (at (. scope tys) index)))
+                unit)
+            (set index (- index 1))
+        )
+        (set scope-index (- scope-index 1))
+    )
+    (Val "poison" (TyNever))
+))
+
+(fn load ((param g Gen) (param ty Ty) (param address string)) Val (
+    (if (never? ty) (return (Val "poison" ty)) unit)
+    (let result (tmp g))
+    (ins g (+ result " = load " (ll-type ty) ", ptr " address))
+    (Val result ty)
+))
+
+(fn store ((param g Gen) (param value Val) (param ty Ty) (param address string)) Unit (
+    (ins g (+ "store " (ll-type ty) " " (. value text) ", ptr " address))
+))
+
+; Address of field `index` of the LLVM struct type `type-name` at `base`.
+(fn field-address ((param g Gen) (param type-name string) (param base string) (param index int)) string (
+    (let result (tmp g))
+    (ins g (+ result " = getelementptr " type-name ", ptr " base ", i32 0, i32 " (str index)))
+    result
+))
+
+(fn call-value ((param g Gen) (param ty Ty) (param callee string) (param args string)) Val (
+    (let result (tmp g))
+    (ins g (+ result " = call " (ll-type ty) " " callee "(" args ")"))
+    (Val result ty)
+))
+
+; Allocates `type-name` on the GC heap.
+(fn alloc-object ((param g Gen) (param type-name string)) string (
+    (let size-ptr (tmp g))
+    (ins g (+ size-ptr " = getelementptr " type-name ", ptr null, i32 1"))
+    (let size (tmp g))
+    (ins g (+ size " = ptrtoint ptr " size-ptr " to i64"))
+    (. (call-value g (TyString) "@ovo_alloc" (+ "i64 " size)) text)
+))
+
+; --- program -----------------------------------------------------------------------
+
+(fn struct-info-of ((param g Gen) (param name string)) StructInfo (
+    (at (. (. g cx) structs) (find-struct (. g cx) name))
+))
+
+(fn enum-info-of ((param g Gen) (param name string)) EnumInfo (
+    (at (. (. g cx) enums) (find-enum (. g cx) name))
+))
+
+(fn variant-tag ((param info EnumInfo) (param variant string)) int (
+    (index-of (. info variant-names) variant)
+))
+
+(fn emit-type-definitions ((param g Gen)) Unit (
+    (let structs (. (. g cx) structs))
+    (let index 0)
+    (while (< index (len structs))
+        (let info (at structs index))
+        (push (. g globals)
+            (+ (struct-ll-name (. info name)) " = type { " (ll-type-list (. info field-tys)) " }"))
+        (set index (+ index 1))
+    )
+    (let enums (. (. g cx) enums))
+    (set index 0)
+    (while (< index (len enums))
+        (let info (at enums index))
+        (let variant-index 0)
+        (while (< variant-index (len (. info variant-names)))
+            (let variant (at (. info variant-names) variant-index))
+            (let payload (at (. info payloads) variant-index))
+            (let fields (if (= (len payload) 0) "i32" (+ "i32, " (ll-type-list payload))))
+            (push (. g globals)
+                (+ (variant-ll-name (. info name) variant) " = type { " fields " }"))
+            (if (= (len payload) 0)
+                (push (. g globals)
+                    (+ "@\"unit." (. info name) "." variant "\" = private unnamed_addr constant "
+                        (variant-ll-name (. info name) variant) " { i32 " (str variant-index) " }"))
+                unit)
+            (set variant-index (+ variant-index 1))
+        )
+        (set index (+ index 1))
+    )
+))
+
+; LLVM type of an external function's parameter or result: C `bool` is
+; passed zero-extended.
+(fn extern-type ((param ty Ty)) string (
+    (if (= ty (TyBool)) "i1 zeroext" (ll-type ty))
+))
+
+; The same for a result, where LLVM puts the attribute before the type.
+(fn extern-result-type ((param ty Ty)) string (
+    (if (= ty (TyBool)) "zeroext i1" (ll-type ty))
+))
+
+; `declare` for an external function (a decl not bound to a builtin).
+(fn declare-extern ((param g Gen) (param signature FnSig)) Unit (
+    (let params (array string) (array))
+    (let index 0)
+    (while (< index (len (. signature params)))
+        (push params (extern-type (at (. signature params) index)))
+        (set index (+ index 1))
+    )
+    (let line
+        (+ "declare "
+            (if (= (. signature ret) (TyUnit)) "void" (extern-result-type (. signature ret)))
+            " @\"" (. signature extern-symbol) "\"(" (join params ", ") ")"))
+    ; several modules may declare the same external function
+    (if (contains (. g globals) line) unit (push (. g globals) line))
+))
+
+(fn gen-function ((param g Gen) (param function FnDef)) Unit (
+    (let signature (at (. (. g cx) fns) (find-fn (. g cx) (. function name))))
+    (if (. function declared)
+        (return
+            (if (= (. signature extern-symbol) "") unit (declare-extern g signature)))
+        unit)
+    (set-field g lines (array))
+    (set-field g allocas (array))
+    (set-field g scopes (array))
+    (set-field g ret (. signature ret))
+    (gen-push-scope g)
+    (let is-main (= (. function name) "main"))
+    (let params (array string) (array))
+    (let index 0)
+    (while (< index (len (. function params)))
+        (let ty (at (. signature params) index))
+        (push params (+ (ll-type ty) " %p" (str index)))
+        (bind g (. (at (. function params) index) name) ty (Val (+ "%p" (str index)) ty))
+        (set index (+ index 1))
+    )
+    (let header
+        (if is-main
+            (if (= (len params) 0) "define void @ovo_entry(ptr %unused) {" "define void @ovo_entry(ptr %p0) {")
+            (+ "define internal " (ll-ret-type (. signature ret)) " @\"ovo." (. function name) "\"("
+                (join params ", ") ") {")))
+    (c-string g (+ "@\"fn." (. function name) "\"") (. function name))
+    (let last (unit-val))
+    (set index 0)
+    (while (< index (len (. function body)))
+        (set last (gen-expr g (at (. function body) index)))
+        (if (. g failed) (return) unit)
+        (set index (+ index 1))
+    )
+    (if (= (. signature ret) (TyUnit))
+        (ins g "ret void")
+        (ins g (+ "ret " (ll-type (. signature ret)) " " (. last text))))
+    (let parts (array string) (array header "entry:"))
+    (set index 0)
+    (while (< index (len (. g allocas)))
+        (push parts (at (. g allocas) index))
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. g lines)))
+        (push parts (at (. g lines) index))
+        (set index (+ index 1))
+    )
+    (push parts "}")
+    (push (. g functions) (join parts "\n"))
+))

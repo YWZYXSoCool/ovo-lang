@@ -1,0 +1,8 @@
+(import "base.ovo" base)
+(import "extra.ovo" _ (helper))
+
+(export
+    base.base-value
+    base.Wrapped
+    helper
+    (fn own () base.Wrapped ((base.Tag 1))))

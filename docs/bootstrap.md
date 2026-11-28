@@ -55,13 +55,33 @@
 src/                         Rust 解释器：种子（stage0），永久保留
 compilers/v0/compiler.ovo    v0：单文件编译器（已冻结，git 标签 v0）
 compilers/v0/runtime/        v0 配套的 C 运行时（随 v0 冻结）
-compilers/v1/ ...            之后的版本
+compilers/v1/compiler.ovo    v1：入口文件，只含 include（开发中，未冻结）
+compilers/v1/src/*.ovo       v1 的各模块
+compilers/v1/runtime/        v1 的 C 运行时（目前与 v0 相同）
 ```
+
+v1 是 v0 按模块拆成多文件的结果，代码生成逻辑未变，所以 ovoc-v0 为 v1 生成的 LLVM IR 与 ovoc-v1 为自身生成的逐字节相同。模块划分：
+
+| 模块 | 内容 |
+| --- | --- |
+| `syntax.ovo` | 记号、词法分析与 S-表达式解析（对应 `src/lexer.rs`、`src/parser.rs`） |
+| `util.ovo` | 诊断状态 `Fail` 与字符串辅助函数 |
+| `surface.ovo` | 表面 AST、字面量、保留名与 AST 构建（对应 `src/surface.rs`） |
+| `typeck.ovo` | 类型检查（对应 `src/typeck.rs`） |
+| `sources.ovo` | 诊断渲染、源文件表，以及 `include`、`import`、`export` 的加载 |
+| `modules.ovo` | 模块名字解析：内部名、导出与再导出、直接导入、可见性检查，合并为扁平程序（见 `docs/modules.md`） |
+| `llvm-base.ovo` | 后端：值、类型、常量、作用域与函数 |
+| `llvm-expr.ovo` | 后端：表达式、运算符、显示、`match` 与内置函数 |
+| `llvm-module.ovo` | 后端：生成的 show/eq 辅助函数与模块组装 |
+| `driver.ovo` | 命令行：`check`、`build` 与仅解析模式 |
+
+种子不支持 `include`，因此 v1 只能由 ovoc-v0 构建：`ovoc-v0 build compilers/v1/compiler.ovo -o ovoc-v1`（v0 的默认运行时目录是自己的，构建 v1 时需加 `--runtime compilers/v1/runtime`）。
 
 - **自举链**：种子 → v0 → v1 → …。种子运行 v0 的源码构建出 `ovoc-v0`；此后每个版本 vN 都由上一个版本的本机编译器构建。
 - **冻结**：已发布的版本原则上不再修改，git 标签与目录同名。例外：v0 冻结后又加入了 `include`（为了让 v1 能拆成多文件），标签 `v0` 随之移到了新提交。要改进编译器就新建下一个版本：把上一版本的目录复制为 `compilers/vN/`，在其中开发，并在 `tests/bootstrap.rs` 的 `VERSIONS` 中登记。新版本的 `build` 默认运行时目录应指向自己的 `compilers/vN/runtime`。
+- **版本表**：`tests/common/mod.rs` 的 `VERSIONS` 是唯一的版本登记处，并沿链构建各版本的本机编译器（每个测试程序构建一次）。编译产物差分（`tests/compiled_cases.rs`）、`include`（`tests/multifile.rs`）、诊断对照（`tests/selfhost_check.rs`，v0 另外保留由种子解释执行的路径）和运行时测试（`tests/runtime_*.rs`）都对每个版本各跑一遍。
 - **检查**：`tests/bootstrap.rs` 对链上每个版本检查：能被上一环构建；本机编译器为自身生成的 LLVM IR 与上一环生成的逐字节相同（不动点）；能独立构建并运行示例程序。另一个测试要求冻结版本的目录与其 git 标签完全一致。
-- **运行时随版本冻结**：生成代码依赖运行时 ABI，每个版本自带运行时，旧版本因此永远能独立重建。运行时的单元测试（`tests/runtime_*.rs`）目前针对 v0 的运行时。Unicode 表由工具链生成，若工具链升级导致 Unicode 版本变化，`tests/runtime_unicode.rs` 会报告 v0 的表已过期；此时冻结的 v0 与种子在大小写等行为上会出现差异，需要在新版本中重新生成表来跟上。
+- **运行时随版本冻结**：生成代码依赖运行时 ABI，每个版本自带运行时，旧版本因此永远能独立重建。Unicode 表由工具链生成。若工具链升级导致 Unicode 版本变化，`tests/runtime_unicode.rs` 对未冻结版本报错（用 `OVO_BLESS=1` 重新生成），对冻结版本只给出警告：冻结版本的编译产物此后会在受影响的字符上与种子不同，只能由新版本跟上。
 
 以下各阶段描述的是 v0 的形成过程。
 
@@ -124,7 +144,7 @@ ovoc build program.ovo -o program.ll --emit-llvm   # 只输出 LLVM IR
 | 标准错误输出 | 诊断信息应写到 stderr | `(eprint ...)`、`(eprintln ...)` |
 | 字符与码点 | 生成 IR 字符串常量要 `\XX` 转义，哈希、数字解析也需要 | `(bytes s) → (array int)`、`(ord s)`、`(chr n)` |
 | 执行外部命令 | 调用 `clang` | 已实现：`(run-process prog (array string)) → int`，见 spec 11.10 |
-| 多文件 | 单文件编译器不便维护 | 已在 v0 实现 `(include "path.ovo")`，见 spec 14.1；种子不支持（v0 自身仍是单文件，种子照样能构建它）。文件编号编码在行号的高 32 位（第 k 个文件的行号加 k·2³²），所以 `Span` 与运行时 ABI 的函数签名都不变，运行时改为读取文件表 `@ovo_source_{count,paths,texts,lens}`。`tests/include.rs` 用 `tests/include/` 下的多文件程序检查；期望输出由编译器生成后人工核对 |
+| 多文件 | 单文件编译器不便维护 | 已在 v0 实现 `(include "path.ovo")`，见 spec 14.1；种子不支持（v0 自身仍是单文件，种子照样能构建它）。文件编号编码在行号的高 32 位（第 k 个文件的行号加 k·2³²），所以 `Span` 与运行时 ABI 的函数签名都不变，运行时改为读取文件表 `@ovo_source_{count,paths,texts,lens}`。`tests/multifile.rs` 用 `tests/include/` 下的多文件程序检查；期望输出由编译器生成后人工核对 |
 | 映射 | 符号表、类型表 | 第一版在 ovo 中用“排序数组 + 二分”或“哈希 + 数组桶”自行实现，不急于做成内置 |
 | 字符串构建 | 反复 `+` 是 O(n²) | 先约定把片段 `push` 进 `(array string)`，最后 `join`；后端性能不够时再加内置 builder |
 

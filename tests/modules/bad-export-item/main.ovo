@@ -1,0 +1,2 @@
+(export (fn f () int (1)) "not a definition")
+(fn main () Unit ())

@@ -1,0 +1,3 @@
+(struct Hidden ((field x int)))
+(export
+    (fn make () Hidden ((Hidden 1))))

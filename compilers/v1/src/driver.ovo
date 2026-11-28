@@ -1,0 +1,232 @@
+; Command line: check, build and the parse-only mode.
+
+(fn default-std-dir () string (
+    "compilers/v1/std"
+))
+
+(fn run-check ((param path string) (param std-dir string)) Unit (
+    (let loaded (load-program path std-dir))
+    (let f (. loaded f))
+    (if (. f failed)
+        unit
+        (do
+            (let program (build-modules f loaded))
+            (if (. f failed)
+                unit
+                (do
+                    (check-program f program)
+                    unit
+                ))
+        ))
+    (if (. f failed)
+        (do
+            (eprint "{}" (render-compile-error (. loaded sources) f))
+            (exit 1)
+        )
+        unit)
+))
+
+; Front end plus code generation; reports diagnostics and exits on error.
+(fn compile-to-llvm ((param path string) (param std-dir string)) string (
+    (let loaded (load-program path std-dir))
+    (let f (. loaded f))
+    (let program
+        (if (. f failed)
+            (Program (array) (array) (array))
+            (build-modules f loaded)))
+    (let cx (if (. f failed) (empty-checker f) (check-program f program)))
+    (if (. f failed)
+        (do
+            (eprint "{}" (render-compile-error (. loaded sources) f))
+            (exit 1)
+        )
+        unit)
+    (let g (generate-module cx program (. loaded sources)))
+    (if (. g failed)
+        (do
+            (eprintln "{}: error: {}" path (. g message))
+            (exit 2)
+        )
+        unit)
+    (module-text g)
+))
+
+(struct BuildOptions (
+    (field input string)
+    (field output string)
+    (field emit-llvm bool)
+    (field runtime string)
+    (field cc string)
+    (field std-dir string)
+    ; extra files and libraries for clang (implementations of decls)
+    (field links (array string))
+))
+
+(fn build-usage () string (
+    "compiler.ovo build <file.ovo> -o <output> [--emit-llvm] [--runtime <dir>] [--cc <clang>] [--std <dir>] [--link <file>]..."
+))
+
+(fn build-usage-error ((param message string)) Unit (
+    (eprintln "error: {}" message)
+    (eprintln "usage: {}" (build-usage))
+    (exit 2)
+))
+
+(fn parse-build-options ((param args (array string))) BuildOptions (
+    (let options
+        (BuildOptions "" "" false "compilers/v1/runtime" "clang-18" (default-std-dir) (array)))
+    (let index 0)
+    (while (< index (len args))
+        (let arg (at args index))
+        (if (contains (array "-o" "--runtime" "--cc" "--std" "--link") arg)
+            (do
+                (if (>= (+ index 1) (len args))
+                    (build-usage-error (+ "missing value after " arg))
+                    unit)
+                (let value (at args (+ index 1)))
+                (match arg
+                    (case "-o" (set-field options output value))
+                    (case "--runtime" (set-field options runtime value))
+                    (case "--std" (set-field options std-dir value))
+                    (case "--link" (push (. options links) value))
+                    (else (set-field options cc value))
+                )
+                (set index (+ index 2))
+            )
+            (do
+                (if (= arg "--emit-llvm")
+                    (set-field options emit-llvm true)
+                    (if (or (starts-with arg "-") (not (= (. options input) "")))
+                        (build-usage-error (+ "unexpected argument '" arg "'"))
+                        (set-field options input arg)))
+                (set index (+ index 1))
+            ))
+    )
+    (if (= (. options input) "") (build-usage-error "missing input file") unit)
+    (if (= (. options output) "") (build-usage-error "missing -o <output>") unit)
+    options
+))
+
+(fn require-tool ((param tool string) (param what string) (param hint string)) Unit (
+    (if (= (run-process "sh" (array "-c" "command -v \"$0\" > /dev/null" tool)) 0)
+        unit
+        (do
+            (eprintln "error: {} '{}' not found; {}" what tool hint)
+            (exit 1)
+        ))
+))
+
+; compiler.ovo build <file.ovo> -o <output> [--emit-llvm] [--runtime <dir>]
+;     [--cc <clang>] [--std <dir>] [--link <file>]...
+;
+; --link passes a C source, object or library implementing external decls to
+; clang; --std points "@std/..." imports at another standard library.
+; Writes an executable linked with the runtime library <dir>/libovort.a
+; (built by <dir>/Makefile; default <dir> is "compilers/v1/runtime",
+; relative to the working directory), or with
+; --emit-llvm just the LLVM IR.
+(fn run-build ((param args (array string))) Unit (
+    (let options (parse-build-options args))
+    (let text (compile-to-llvm (. options input) (. options std-dir)))
+    (if (. options emit-llvm)
+        (return (write-file (. options output) text))
+        unit)
+    (let runtime (. options runtime))
+    (let cc (. options cc))
+    ; A missing tool would otherwise be a runtime error inside this file.
+    (require-tool cc "C compiler" "pass --cc <clang>")
+    (require-tool "make" "build tool" "it is needed to build the runtime library")
+    ; make rebuilds libovort.a only when a runtime source changed.
+    (let made (run-process "make" (array "-s" "-C" runtime (+ "CC=" cc))))
+    (if (= made 0)
+        unit
+        (do
+            (eprintln "error: building the runtime library in '{}' failed (make exit status {})"
+                runtime made)
+            (exit 1)
+        ))
+    (let ir-path (+ (. options output) ".ll"))
+    (write-file ir-path text)
+    (let clang-args (array string) (array "-O2" ir-path))
+    (let index 0)
+    (while (< index (len (. options links)))
+        (push clang-args (at (. options links) index))
+        (set index (+ index 1))
+    )
+    (let tail (array (+ runtime "/libovort.a") "-lgc" "-lm" "-lpthread" "-o" (. options output)))
+    (set index 0)
+    (while (< index (len tail))
+        (push clang-args (at tail index))
+        (set index (+ index 1))
+    )
+    (let status (run-process cc clang-args))
+    (if (= status 0)
+        (remove-file ir-path)
+        (do
+            (eprintln "error: '{}' failed with exit status {}; the LLVM IR is in {}"
+                cc status ir-path)
+            (exit 1)
+        ))
+))
+
+(fn print-nodes ((param nodes (array Node))) Unit (
+    (let index 0)
+    (while (< index (len nodes))
+        (println "{}" (at nodes index))
+        (set index (+ index 1))
+    )
+))
+
+(fn print-usage () Unit (
+    (println "usage: compiler.ovo <file.ovo>")
+    (println "       compiler.ovo check <file.ovo> [--std <dir>]")
+    (println "       {}" (build-usage))
+))
+
+(fn print-diagnostic ((param kind string) (param message string) (param span Span)) Unit (
+    (println "{} error at {}:{}: {}"
+        kind
+        (. span line)
+        (. span col)
+        message
+    )
+))
+
+(fn print-parse-result ((param result ParseResult)) Unit (
+    (match result
+        (case ParsedNodes (nodes)
+            (print-nodes nodes)
+        )
+        (case ParseFailure (message span)
+            (print-diagnostic "parse" message span)
+        )
+    )
+))
+
+(fn run-parser ((param path string)) Unit (
+    (match (tokenize (read-file path))
+        (case Tokens (tokens)
+            (print-parse-result (parse-tokens tokens))
+        )
+        (case Failure (message span)
+            (print-diagnostic "lex" message span)
+        )
+    )
+))
+
+(fn main ((param args (array string))) Unit (
+    (if (= (len args) 0)
+        (return (print-usage))
+        unit
+    )
+    (if (and (= (at args 0) "check") (= (len args) 2))
+        (return (run-check (at args 1) (default-std-dir)))
+        unit)
+    (if (and (= (at args 0) "check") (= (len args) 4) (= (at args 2) "--std"))
+        (return (run-check (at args 1) (at args 3)))
+        unit)
+    (if (= (at args 0) "build")
+        (return (run-build (slice args 1 (len args))))
+        unit)
+    (run-parser (at args 0))
+))

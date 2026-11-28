@@ -1,0 +1,11 @@
+; External functions implemented in C (impl.c, passed with --link).
+(decl add-three ((param n int)) int)
+(decl is-even ((param n int)) bool)
+(decl shout ((param text string)) string)
+(decl log-line ((param text string)) Unit)
+
+(fn main () Unit (
+    (println "{} {} {}" (add-three 4) (is-even 10) (is-even 7))
+    (log-line "from C")
+    (println "{}" (shout "hey"))
+))
