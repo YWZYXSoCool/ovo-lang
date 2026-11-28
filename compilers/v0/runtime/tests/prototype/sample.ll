@@ -341,9 +341,12 @@ while.end:
   call void @ovo_pop_frame()
   ret void
 }
-@ovo_source_text = constant [895 x i8] c"(struct Point ((field x int) (field y int)))\0A(enum Shape ((case Circle int) (case Rect Point Point) (case Dot)))\0A\0A(fn area ((param s Shape)) int (\0A    (match s\0A        (case Circle (r) (* 3 r r))\0A        (case Rect (a b) (* (- (. b x) (. a x)) (- (. b y) (. a y))))\0A        (case Dot () 0))\0A))\0A\0A(fn depth ((param n int)) int (\0A    (if (= n 0) (at (array 1 2) 5) (depth (- n 1)))\0A))\0A\0A(fn main () Unit (\0A    (let shapes (array Shape) (array))\0A    (push shapes (Circle 2))\0A    (push shapes (Rect (Point 0 0) (Point 3 4)))\0A    (push shapes (Dot))\0A    (let total 0)\0A    (let i 0)\0A    (while (< i (len shapes))\0A        (set total (+ total (area (at shapes i))))\0A        (set i (+ i 1)))\0A    (let p (Point 1 2))\0A    (set-field p x 10)\0A    (println \22total={} p={} s={}\22 total p (at shapes 1))\0A    (println \22{} {}\22 (+ \22a\22 \22b\22) (at shapes 2))\0A    (println \22{} {}\22 0.1 (array \22x\5Cn\22 \22y\22))\0A    (depth 3)\0A))\0A\00"
-@ovo_source_len = constant i64 894
-@ovo_source_path = constant [11 x i8] c"sample.ovo\00"
+@src.text.0 = private unnamed_addr constant [895 x i8] c"(struct Point ((field x int) (field y int)))\0A(enum Shape ((case Circle int) (case Rect Point Point) (case Dot)))\0A\0A(fn area ((param s Shape)) int (\0A    (match s\0A        (case Circle (r) (* 3 r r))\0A        (case Rect (a b) (* (- (. b x) (. a x)) (- (. b y) (. a y))))\0A        (case Dot () 0))\0A))\0A\0A(fn depth ((param n int)) int (\0A    (if (= n 0) (at (array 1 2) 5) (depth (- n 1)))\0A))\0A\0A(fn main () Unit (\0A    (let shapes (array Shape) (array))\0A    (push shapes (Circle 2))\0A    (push shapes (Rect (Point 0 0) (Point 3 4)))\0A    (push shapes (Dot))\0A    (let total 0)\0A    (let i 0)\0A    (while (< i (len shapes))\0A        (set total (+ total (area (at shapes i))))\0A        (set i (+ i 1)))\0A    (let p (Point 1 2))\0A    (set-field p x 10)\0A    (println \22total={} p={} s={}\22 total p (at shapes 1))\0A    (println \22{} {}\22 (+ \22a\22 \22b\22) (at shapes 2))\0A    (println \22{} {}\22 0.1 (array \22x\5Cn\22 \22y\22))\0A    (depth 3)\0A))\0A\00"
+@src.path.0 = private unnamed_addr constant [11 x i8] c"sample.ovo\00"
+@ovo_source_count = constant i64 1
+@ovo_source_paths = constant [1 x ptr] [ptr @src.path.0]
+@ovo_source_texts = constant [1 x ptr] [ptr @src.text.0]
+@ovo_source_lens = constant [1 x i64] [i64 894]
 @ovo_main_takes_args = constant i32 0
 @fn.area = private unnamed_addr constant [5 x i8] c"area\00"
 @fn.depth = private unnamed_addr constant [6 x i8] c"depth\00"

@@ -1,0 +1,6 @@
+(include "lib/pick.ovo")
+
+(fn main () Unit (
+    (println "{}" (pick (array 1 2 3) 1))
+    (println "{}" (pick (array 1 2 3) 7))
+))

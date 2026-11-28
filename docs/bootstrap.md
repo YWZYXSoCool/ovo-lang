@@ -59,7 +59,7 @@ compilers/v1/ ...            之后的版本
 ```
 
 - **自举链**：种子 → v0 → v1 → …。种子运行 v0 的源码构建出 `ovoc-v0`；此后每个版本 vN 都由上一个版本的本机编译器构建。
-- **冻结**：已发布的版本不再修改，git 标签与目录同名。要改进编译器就新建下一个版本：把上一版本的目录复制为 `compilers/vN/`，在其中开发，并在 `tests/bootstrap.rs` 的 `VERSIONS` 中登记。新版本的 `build` 默认运行时目录应指向自己的 `compilers/vN/runtime`。
+- **冻结**：已发布的版本原则上不再修改，git 标签与目录同名。例外：v0 冻结后又加入了 `include`（为了让 v1 能拆成多文件），标签 `v0` 随之移到了新提交。要改进编译器就新建下一个版本：把上一版本的目录复制为 `compilers/vN/`，在其中开发，并在 `tests/bootstrap.rs` 的 `VERSIONS` 中登记。新版本的 `build` 默认运行时目录应指向自己的 `compilers/vN/runtime`。
 - **检查**：`tests/bootstrap.rs` 对链上每个版本检查：能被上一环构建；本机编译器为自身生成的 LLVM IR 与上一环生成的逐字节相同（不动点）；能独立构建并运行示例程序。另一个测试要求冻结版本的目录与其 git 标签完全一致。
 - **运行时随版本冻结**：生成代码依赖运行时 ABI，每个版本自带运行时，旧版本因此永远能独立重建。运行时的单元测试（`tests/runtime_*.rs`）目前针对 v0 的运行时。Unicode 表由工具链生成，若工具链升级导致 Unicode 版本变化，`tests/runtime_unicode.rs` 会报告 v0 的表已过期；此时冻结的 v0 与种子在大小写等行为上会出现差异，需要在新版本中重新生成表来跟上。
 
@@ -124,7 +124,7 @@ ovoc build program.ovo -o program.ll --emit-llvm   # 只输出 LLVM IR
 | 标准错误输出 | 诊断信息应写到 stderr | `(eprint ...)`、`(eprintln ...)` |
 | 字符与码点 | 生成 IR 字符串常量要 `\XX` 转义，哈希、数字解析也需要 | `(bytes s) → (array int)`、`(ord s)`、`(chr n)` |
 | 执行外部命令 | 调用 `clang` | 已实现：`(run-process prog (array string)) → int`，见 spec 11.10 |
-| 多文件（暂缓） | 单文件编译器不便维护 | `(include "path.ovo")`，只允许出现在顶层；路径相对写 include 的文件；同一文件按规范化路径只包含一次；Span 需要增加文件编号。暂不实现，`compiler.ovo` 先保持单文件 |
+| 多文件 | 单文件编译器不便维护 | 已在 v0 实现 `(include "path.ovo")`，见 spec 14.1；种子不支持（v0 自身仍是单文件，种子照样能构建它）。文件编号编码在行号的高 32 位（第 k 个文件的行号加 k·2³²），所以 `Span` 与运行时 ABI 的函数签名都不变，运行时改为读取文件表 `@ovo_source_{count,paths,texts,lens}`。`tests/include.rs` 用 `tests/include/` 下的多文件程序检查；期望输出由编译器生成后人工核对 |
 | 映射 | 符号表、类型表 | 第一版在 ovo 中用“排序数组 + 二分”或“哈希 + 数组桶”自行实现，不急于做成内置 |
 | 字符串构建 | 反复 `+` 是 O(n²) | 先约定把片段 `push` 进 `(array string)`，最后 `join`；后端性能不够时再加内置 builder |
 
@@ -153,7 +153,7 @@ ovoc build program.ovo -o program.ll --emit-llvm   # 只输出 LLVM IR
 **已定的 ABI**（以 `compilers/v0/runtime/ovort.h` 为准，已用手写原型 `compilers/v0/runtime/tests/prototype/sample.ll` 验证，见 `tests/runtime_prototype.rs`）：
 
 - **符号**：ovo 函数生成为 `define internal @"ovo.<name>"`，名字加引号，所以 `is-even?` 这类名字可以直接用；显示函数为 `@"show.<T>"`。程序入口是 `void @ovo_entry(ptr args)`，`main` 无参数时 `args` 为 null。
-- **程序描述全局量**（生成代码定义，运行时读取）：`@ovo_source_path`（编译时给定的路径，报错时原样显示）、`@ovo_source_text` 与 `@ovo_source_len`（完整源码，用于打印出错行和插入符）、`@ovo_main_takes_args`。
+- **程序描述全局量**（生成代码定义，运行时读取）：源文件表 `@ovo_source_count`、`@ovo_source_paths`、`@ovo_source_texts`、`@ovo_source_lens`（主文件在前，其后是被包含的文件；路径按编译时的写法原样显示，完整源码用于打印出错行和插入符），以及 `@ovo_main_takes_args`。传给运行时的 `line` 在高 32 位携带文件编号。
 - **C 的 `main` 由运行时提供**：初始化 GC，在 256 MB 栈的线程上运行 `ovo_entry`，与解释器的求值线程一致。stdout 全缓冲，写 stderr 前先刷新 stdout。
 - **调用栈**：调用方先求值实参，再调用 `ovo_push_frame(callee_name, line, col)`、调用函数、`ovo_pop_frame()`。深度上限检查发生在压帧时，报错位置为调用处，与解释器的顺序完全一致。`main` 的帧由运行时压入，不带调用位置。
 - **运行时错误**：`ovo_panic(msg, line, col)`、`ovo_overflow`、`ovo_exit` 等 `noreturn` 函数打印与 `src/error.rs` 相同的报错（出错行、插入符、最近 32 层调用栈和省略计数）后以 1 退出。
@@ -261,7 +261,7 @@ stage0 的 Rust 解释器**不实现宏**。为此约定：**ovoc 自身的源�
 ## 9. 近期任务清单
 
 1. 在 Rust 解释器和 spec 中加入 `exit`、`eprint`/`eprintln`、`bytes`/`ord`/`chr`（已完成），标识符收紧为仅 ASCII（已完成）、`include` 暂缓（设计已定，见第 4 节）。
-2. ~~把 `compiler.ovo` 拆分为多个文件~~：依赖 `include`，暂缓。
+2. 把编译器拆分为多个文件：v0 已支持 `include`，可以从 v1 开始拆分。
 3. ~~把测试用例抽取为 `tests/cases/`~~：已完成，`tests/cases.rs` 通过 `ovo` 命令行逐字比对 117 个用例；编译产物的差分运行待阶段 B 接入。
 4. ~~在 ovo 中实现 surface 和 typeck（阶段 A）~~：已完成。
 5. 安装 LLVM 和 clang（已完成：clang/llvm/lld 18.1.8 来自 apt.llvm.org，libgc-dev 8.0.6；手写 `.ll` 已验证不透明指针 `ptr`、`llvm.sadd.with.overflow`、`GC_malloc` 链接；`.ll` 需写明 `target triple`，否则 clang 给出 -Woverride-module 警告），编写 `libovort` 原型（浮点显示已完成），手写几个 `.ll` 验证值表示与调用约定。

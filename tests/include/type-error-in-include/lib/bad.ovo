@@ -1,0 +1,3 @@
+; the return type is wrong
+(fn broken () int (
+	"not an int"))

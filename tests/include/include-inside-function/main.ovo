@@ -1,0 +1,2 @@
+; include is only recognized at top level
+(fn main () Unit ((include "x.ovo")))

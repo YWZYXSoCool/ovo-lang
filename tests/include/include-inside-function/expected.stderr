@@ -1,0 +1,3 @@
+tests/include/include-inside-function/main.ovo:2:19: error: undefined function, struct or enum variant 'include'
+(fn main () Unit ((include "x.ovo")))
+                  ^

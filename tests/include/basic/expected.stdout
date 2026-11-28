@@ -1,0 +1,3 @@
+Shape.Circle(2) area 12 doubled 24
+Shape.Square(3) area 9 doubled 18
+42

@@ -1,0 +1,4 @@
+(fn ok () int (1))
+
+(fn broken () int (
+    (+ 1 2)

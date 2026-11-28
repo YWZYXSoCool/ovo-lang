@@ -1,0 +1,3 @@
+tests/include/type-error-in-include/lib/bad.ovo:3:2: error: type mismatch: expected int, found string
+	"not an int"))
+	^

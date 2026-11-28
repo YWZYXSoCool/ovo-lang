@@ -27,9 +27,13 @@ extern char **environ;
 
 /* --- program description, defined by generated code --------------------- */
 
-extern const char ovo_source_path[];
-extern const char ovo_source_text[];
-extern const int64_t ovo_source_len;
+/* The program's source files (the main file first, then included ones),
+ * for rendering runtime errors. A `line` passed to the runtime packs the
+ * file index in its high 32 bits: line = file * 2^32 + line_in_file. */
+extern const int64_t ovo_source_count;
+extern const char *const ovo_source_paths[];
+extern const char *const ovo_source_texts[];
+extern const int64_t ovo_source_lens[];
 /* 1 when `main` takes the (array string) argument. */
 extern const int32_t ovo_main_takes_args;
 void ovo_entry(OvoArray *args);
@@ -71,13 +75,22 @@ static int64_t depth = 0;
 
 /* --- runtime errors -------------------------------------------------------- */
 
-/* Line `line` (1-based) of the source as Rust's str::lines splits it. */
-static int source_line(int64_t line, const char **start, size_t *len) {
+static int64_t location_file(int64_t packed) {
+    int64_t file = packed >> 32;
+    return file < ovo_source_count ? file : 0;
+}
+
+static int64_t location_line(int64_t packed) {
+    return packed & 0xFFFFFFFF;
+}
+
+/* Line `line` (1-based) of source `file` as Rust's str::lines splits it. */
+static int source_line(int64_t file, int64_t line, const char **start, size_t *len) {
     if (line < 1) {
         return 0;
     }
-    const char *p = ovo_source_text;
-    const char *end = ovo_source_text + ovo_source_len;
+    const char *p = ovo_source_texts[file];
+    const char *end = p + ovo_source_lens[file];
     int64_t current = 1;
     while (current < line) {
         const char *newline = memchr(p, '\n', (size_t)(end - p));
@@ -110,10 +123,10 @@ static size_t utf8_chars(const char *s, size_t len) {
     return count;
 }
 
-static void write_snippet(FILE *out, int64_t line, int64_t col) {
+static void write_snippet(FILE *out, int64_t file, int64_t line, int64_t col) {
     const char *text;
     size_t len;
-    if (!source_line(line, &text, &len)) {
+    if (!source_line(file, line, &text, &len)) {
         return;
     }
     fwrite(text, 1, len, out);
@@ -134,17 +147,19 @@ static void write_snippet(FILE *out, int64_t line, int64_t col) {
 _Noreturn static void fail(const char *message, int64_t line, int64_t col) {
     fflush(stdout);
     if (line > 0) {
-        fprintf(stderr, "%s:%" PRId64 ":%" PRId64 ": runtime error: %s\n", ovo_source_path, line,
-                col, message);
-        write_snippet(stderr, line, col);
+        int64_t file = location_file(line);
+        fprintf(stderr, "%s:%" PRId64 ":%" PRId64 ": runtime error: %s\n", ovo_source_paths[file],
+                location_line(line), col, message);
+        write_snippet(stderr, file, location_line(line), col);
     } else {
-        fprintf(stderr, "%s: runtime error: %s\n", ovo_source_path, message);
+        fprintf(stderr, "%s: runtime error: %s\n", ovo_source_paths[0], message);
     }
     int64_t shown = 0;
     for (int64_t i = depth - 1; i >= 0 && shown < TRACE_LIMIT; i--, shown++) {
         if (frames[i].line > 0) {
             fprintf(stderr, "  in function '%s' (called at %s:%" PRId64 ":%" PRId64 ")\n",
-                    frames[i].function, ovo_source_path, frames[i].line, frames[i].col);
+                    frames[i].function, ovo_source_paths[location_file(frames[i].line)],
+                    location_line(frames[i].line), frames[i].col);
         } else {
             fprintf(stderr, "  in function '%s'\n", frames[i].function);
         }

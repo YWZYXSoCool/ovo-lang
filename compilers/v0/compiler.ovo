@@ -270,9 +270,29 @@
     )
 ))
 
+; Source files are numbered (the main file is 0). File k's line numbers are
+; offset by k * 2^32, so a Span identifies its file without another field;
+; the C runtime decodes the same packing from the `line` it receives.
+(fn file-line-base ((param file int)) int (
+    (* file 4294967296)
+))
+
+(fn span-file ((param span Span)) int (
+    (/ (. span line) 4294967296)
+))
+
+(fn span-line ((param span Span)) int (
+    (% (. span line) 4294967296)
+))
+
 (fn tokenize ((param source string)) LexResult (
+    (tokenize-file source 0)
+))
+
+(fn tokenize-file ((param source string) (param file int)) LexResult (
     (let tokens (array Token) (array))
-    (let lexer (Lexer (chars source) 0 1 1 tokens false "" (Span 1 1)))
+    (let first-line (+ 1 (file-line-base file)))
+    (let lexer (Lexer (chars source) 0 first-line 1 tokens false "" (Span first-line 1)))
     (while (and (not (eof? lexer)) (not (. lexer failed)))
         (scan-token lexer)
     )
@@ -3019,45 +3039,168 @@
     (join parts "")
 ))
 
-(fn render-compile-error ((param path string) (param source string) (param f Fail)) string (
+(fn render-compile-error ((param sources Sources) (param f Fail)) string (
     (if (. f located)
-        (+ path ":" (str (. (. f span) line)) ":" (str (. (. f span) col)) ": error: "
-            (. f message) "\n" (snippet source (. f span)))
-        (+ path ": error: " (. f message) "\n"))
+        (do
+            (let file (span-file (. f span)))
+            (let line (span-line (. f span)))
+            (+ (at (. sources paths) file) ":" (str line) ":" (str (. (. f span) col))
+                ": error: " (. f message) "\n"
+                (snippet (at (. sources texts) file) (Span line (. (. f span) col))))
+        )
+        (+ (at (. sources paths) 0) ": error: " (. f message) "\n"))
 ))
 
-(fn run-check ((param path string)) Unit (
-    ; Matches `ovo check` for a missing file. Other read failures (a
-    ; directory, no permission) still surface as runtime errors, since ovo
-    ; cannot see the OS error text.
+; --- source files and include ----------------------------------------------
+;
+; (include "path.ovo") at top level splices the top-level forms of another
+; file in its place. The path is relative to the including file; each file
+; (by textually normalized path) is read at most once, so repeated and
+; cyclic includes are harmless. The Rust seed does not support include.
+
+(struct Sources (
+    (field paths (array string))
+    (field keys (array string))
+    (field texts (array string))
+))
+
+(struct Loaded (
+    (field f Fail)
+    (field sources Sources)
+    (field nodes (array Node))
+))
+
+; Resolves "." and ".." segments and repeated separators, without touching
+; the file system (symbolic links are not followed).
+(fn normalize-path ((param path string)) string (
+    (let absolute (starts-with path "/"))
+    (let parts (split path "/"))
+    (let kept (array string) (array))
+    (let index 0)
+    (while (< index (len parts))
+        (let part (at parts index))
+        (if (or (= part "") (= part "."))
+            unit
+            (if (and (= part "..") (> (len kept) 0) (not (= (at kept (- (len kept) 1)) "..")))
+                (remove kept (- (len kept) 1))
+                (if (and (= part "..") absolute) unit (push kept part))))
+        (set index (+ index 1))
+    )
+    (let joined (join kept "/"))
+    (if absolute (+ "/" joined) (if (= joined "") "." joined))
+))
+
+(fn directory-of ((param path string)) string (
+    (let items (chars path))
+    (let index (- (len items) 1))
+    (while (>= index 0)
+        (if (= (at items index) "/")
+            (return (if (= index 0) "/" (take-chars path index)))
+            unit)
+        (set index (- index 1))
+    )
+    ""
+))
+
+(fn resolve-include ((param from string) (param target string)) string (
+    (if (starts-with target "/") (return (normalize-path target)) unit)
+    (let directory (directory-of from))
+    (normalize-path (if (= directory "") target (+ directory "/" target)))
+))
+
+(fn add-source ((param loaded Loaded) (param path string) (param key string) (param text string)) int (
+    (let sources (. loaded sources))
+    (push (. sources paths) path)
+    (push (. sources keys) key)
+    (push (. sources texts) text)
+    (- (len (. sources paths)) 1)
+))
+
+(fn include-form? ((param node Node)) bool (
+    (let items (list-items node))
+    (and (> (len items) 0) (= (atom-text (at items 0)) "include"))
+))
+
+(fn expand-include ((param loaded Loaded) (param file int) (param node Node)) Unit (
+    (let f (. loaded f))
+    (let items (list-items node))
+    (let target
+        (if (= (len items) 2)
+            (match (. (at items 1) kind)
+                (case NodeStr (text) text)
+                (else "")
+            )
+            ""))
+    (if (= target "")
+        (return (fail-at f (. node span) "include expects (include \"path.ovo\")"))
+        unit)
+    (let sources (. loaded sources))
+    (let resolved (resolve-include (at (. sources paths) file) target))
+    (if (contains (. sources keys) resolved) (return) unit)
+    (if (not (file-exists? resolved))
+        (return
+            (fail-at f (. (at items 1) span)
+                (+ "cannot read included file '" resolved
+                    "': No such file or directory (os error 2)")))
+        unit)
+    (expand-file loaded (add-source loaded resolved resolved (read-file resolved)))
+))
+
+; Lexes and parses source `file`, appending its top-level forms (with
+; includes expanded in place) to the loaded program.
+(fn expand-file ((param loaded Loaded) (param file int)) Unit (
+    (let f (. loaded f))
+    (match (tokenize-file (at (. (. loaded sources) texts) file) file)
+        (case Failure (message span) (fail-at f span message))
+        (case Tokens (tokens)
+            (match (parse-tokens tokens)
+                (case ParseFailure (message span) (fail-at f span message))
+                (case ParsedNodes (nodes)
+                    (let index 0)
+                    (while (and (< index (len nodes)) (not (. f failed)))
+                        (let node (at nodes index))
+                        (if (include-form? node)
+                            (expand-include loaded file node)
+                            (push (. loaded nodes) node))
+                        (set index (+ index 1))
+                    )
+                )
+            )
+        )
+    )
+))
+
+; Reads the main file and everything it includes. A missing main file is
+; reported like `ovo check` does.
+(fn load-program ((param path string)) Loaded (
     (if (not (file-exists? path))
         (do
             (eprintln "error: cannot read '{}': No such file or directory (os error 2)" path)
             (exit 1)
         )
         unit)
-    (let source (read-file path))
-    (let f (new-fail))
-    (match (tokenize source)
-        (case Failure (message span) (fail-at f span message))
-        (case Tokens (tokens)
-            (match (parse-tokens tokens)
-                (case ParseFailure (message span) (fail-at f span message))
-                (case ParsedNodes (nodes)
-                    (let program (build-program f nodes))
-                    (if (. f failed)
-                        unit
-                        (do
-                            (check-program f program)
-                            unit
-                        ))
-                )
-            )
-        )
-    )
+    (let loaded (Loaded (new-fail) (Sources (array) (array) (array)) (array)))
+    (expand-file loaded (add-source loaded path (normalize-path path) (read-file path)))
+    loaded
+))
+
+(fn run-check ((param path string)) Unit (
+    (let loaded (load-program path))
+    (let f (. loaded f))
+    (if (. f failed)
+        unit
+        (do
+            (let program (build-program f (. loaded nodes)))
+            (if (. f failed)
+                unit
+                (do
+                    (check-program f program)
+                    unit
+                ))
+        ))
     (if (. f failed)
         (do
-            (eprint "{}" (render-compile-error path source f))
+            (eprint "{}" (render-compile-error (. loaded sources) f))
             (exit 1)
         )
         unit)
@@ -4658,8 +4801,8 @@
     lines
 ))
 
-(fn generate-module ((param cx Checker) (param program Program) (param path string) (param source string)) Gen (
-    (let g (Gen cx path (array) (array) (array) (array) 0 (array) (array) (TyUnit)
+(fn generate-module ((param cx Checker) (param program Program) (param sources Sources)) Gen (
+    (let g (Gen cx (at (. sources paths) 0) (array) (array) (array) (array) 0 (array) (array) (TyUnit)
         (array) (array) (array) (array) false ""))
     (emit-type-definitions g)
     (let index 0)
@@ -4682,16 +4825,36 @@
             ))
     )
     (let main (at (. cx fns) (find-fn cx "main")))
-    (push (. g globals)
-        (+ "@ovo_source_text = constant [" (str (+ (len (bytes source)) 1)) " x i8] c\""
-            (ll-escape source) "\\00\""))
-    (push (. g globals) (+ "@ovo_source_len = constant i64 " (str (len (bytes source)))))
-    (push (. g globals)
-        (+ "@ovo_source_path = constant [" (str (+ (len (bytes path)) 1)) " x i8] c\""
-            (ll-escape path) "\\00\""))
+    (emit-source-table g sources)
     (push (. g globals)
         (+ "@ovo_main_takes_args = constant i32 " (if (= (len (. main params)) 0) "0" "1")))
     g
+))
+
+; The runtime's table of source files, for rendering runtime errors.
+(fn emit-source-table ((param g Gen) (param sources Sources)) Unit (
+    (let count (len (. sources paths)))
+    (let paths (array string) (array))
+    (let texts (array string) (array))
+    (let lens (array string) (array))
+    (let index 0)
+    (while (< index count)
+        (let path (at (. sources paths) index))
+        (let text (at (. sources texts) index))
+        (c-string g (+ "@src.path." (str index)) path)
+        (c-string g (+ "@src.text." (str index)) text)
+        (push paths (+ "ptr @src.path." (str index)))
+        (push texts (+ "ptr @src.text." (str index)))
+        (push lens (+ "i64 " (str (len (bytes text)))))
+        (set index (+ index 1))
+    )
+    (push (. g globals) (+ "@ovo_source_count = constant i64 " (str count)))
+    (push (. g globals)
+        (+ "@ovo_source_paths = constant [" (str count) " x ptr] [" (join paths ", ") "]"))
+    (push (. g globals)
+        (+ "@ovo_source_texts = constant [" (str count) " x ptr] [" (join texts ", ") "]"))
+    (push (. g globals)
+        (+ "@ovo_source_lens = constant [" (str count) " x i64] [" (join lens ", ") "]"))
 ))
 
 (fn module-text ((param g Gen)) string (
@@ -4704,32 +4867,20 @@
 
 ; Front end plus code generation; reports diagnostics and exits on error.
 (fn compile-to-llvm ((param path string)) string (
-    (if (not (file-exists? path))
-        (do
-            (eprintln "error: cannot read '{}': No such file or directory (os error 2)" path)
-            (exit 1)
-        )
-        unit)
-    (let source (read-file path))
-    (let f (new-fail))
-    (let program (Program (array) (array) (array)))
-    (match (tokenize source)
-        (case Failure (message span) (fail-at f span message))
-        (case Tokens (tokens)
-            (match (parse-tokens tokens)
-                (case ParseFailure (message span) (fail-at f span message))
-                (case ParsedNodes (nodes) (set program (build-program f nodes)))
-            )
-        )
-    )
+    (let loaded (load-program path))
+    (let f (. loaded f))
+    (let program
+        (if (. f failed)
+            (Program (array) (array) (array))
+            (build-program f (. loaded nodes))))
     (let cx (if (. f failed) (empty-checker f) (check-program f program)))
     (if (. f failed)
         (do
-            (eprint "{}" (render-compile-error path source f))
+            (eprint "{}" (render-compile-error (. loaded sources) f))
             (exit 1)
         )
         unit)
-    (let g (generate-module cx program path source))
+    (let g (generate-module cx program (. loaded sources)))
     (if (. g failed)
         (do
             (eprintln "{}: error: {}" path (. g message))

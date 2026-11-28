@@ -17,9 +17,12 @@ def cstr(name, text):
     b=text.encode(); n=len(b)+1
     return f'@{name} = private unnamed_addr constant [{n} x i8] c"{esc(b)}\\00"'
 src=open(sys.argv[1],'rb').read()
-print(f'@ovo_source_text = constant [{len(src)+1} x i8] c"{esc(src)}\\00"')
-print(f'@ovo_source_len = constant i64 {len(src)}')
-print(cstr('ovo_source_path_data','sample.ovo').replace('@ovo_source_path_data = private unnamed_addr','@ovo_source_path ='))
+print(f'@src.text.0 = private unnamed_addr constant [{len(src)+1} x i8] c"{esc(src)}\\00"')
+print(cstr('src.path.0','sample.ovo'))
+print('@ovo_source_count = constant i64 1')
+print('@ovo_source_paths = constant [1 x ptr] [ptr @src.path.0]')
+print('@ovo_source_texts = constant [1 x ptr] [ptr @src.text.0]')
+print(f'@ovo_source_lens = constant [1 x i64] [i64 {len(src)}]')
 print('@ovo_main_takes_args = constant i32 0')
 for name,text in [('fn.area','area'),('fn.depth','depth')]:
     print(cstr(name,text))

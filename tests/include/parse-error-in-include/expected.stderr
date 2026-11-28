@@ -1,0 +1,3 @@
+tests/include/parse-error-in-include/unclosed.ovo:3:19: error: unclosed '('
+(fn broken () int (
+                  ^
