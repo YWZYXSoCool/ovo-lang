@@ -1,0 +1,2 @@
+(import "lib.ovo" lib)
+(fn main () Unit ((let p lib.Point (lib.make)) (let q int p)))

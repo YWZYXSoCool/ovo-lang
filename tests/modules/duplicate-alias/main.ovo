@@ -1,0 +1,3 @@
+(import "a.ovo" x)
+(import "b.ovo" x)
+(fn main () Unit ())

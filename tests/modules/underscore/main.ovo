@@ -1,0 +1,13 @@
+; `_` discards: let, parameters and match bindings.
+(enum Pair ((case Both int int)))
+
+(fn second ((param _ int) (param _ int) (param y int)) int (y))
+
+(fn main () Unit (
+    (let _ (println "side effect"))
+    (let _ int 5)
+    (let x (let _ 3))
+    (println "{} {}" (second 1 2 3) x)
+    (match (Both 1 2)
+        (case Both (_ b) (println "b = {}" b)))
+))

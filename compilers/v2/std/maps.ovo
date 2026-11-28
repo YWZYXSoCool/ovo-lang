@@ -1,0 +1,73 @@
+; @std/maps.ovo: maps with string keys, keeping insertion order. Lookups are
+; linear; fine for the small tables programs here use.
+
+(export
+    (struct IntMap ((field keys (array string)) (field values (array int))))
+    (struct StrMap ((field keys (array string)) (field values (array string))))
+
+    (fn new-int-map () IntMap ((IntMap (array) (array))))
+    (fn new-str-map () StrMap ((StrMap (array) (array))))
+
+    (fn int-has? ((param map IntMap) (param key string)) bool ((>= (slot (. map keys) key) 0)))
+    (fn str-has? ((param map StrMap) (param key string)) bool ((>= (slot (. map keys) key) 0)))
+
+    ; The value for `key`, or `default` when absent.
+    (fn int-get ((param map IntMap) (param key string) (param default int)) int (
+        (let index (slot (. map keys) key))
+        (if (< index 0) default (at (. map values) index))
+    ))
+
+    (fn str-get ((param map StrMap) (param key string) (param default string)) string (
+        (let index (slot (. map keys) key))
+        (if (< index 0) default (at (. map values) index))
+    ))
+
+    (fn int-set! ((param map IntMap) (param key string) (param value int)) Unit (
+        (let index (slot (. map keys) key))
+        (if (< index 0)
+            (do
+                (push (. map keys) key)
+                (push (. map values) value)
+            )
+            (set-at (. map values) index value))
+    ))
+
+    (fn str-set! ((param map StrMap) (param key string) (param value string)) Unit (
+        (let index (slot (. map keys) key))
+        (if (< index 0)
+            (do
+                (push (. map keys) key)
+                (push (. map values) value)
+            )
+            (set-at (. map values) index value))
+    ))
+
+    (fn int-remove! ((param map IntMap) (param key string)) Unit (
+        (let index (slot (. map keys) key))
+        (if (< index 0)
+            unit
+            (do
+                (remove (. map keys) index)
+                (remove (. map values) index)
+            ))
+    ))
+
+    (fn str-remove! ((param map StrMap) (param key string)) Unit (
+        (let index (slot (. map keys) key))
+        (if (< index 0)
+            unit
+            (do
+                (remove (. map keys) index)
+                (remove (. map values) index)
+            ))
+    ))
+)
+
+(fn slot ((param keys (array string)) (param key string)) int (
+    (let index 0)
+    (while (< index (len keys))
+        (if (= (at keys index) key) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))

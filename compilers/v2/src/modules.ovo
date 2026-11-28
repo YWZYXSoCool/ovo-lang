@@ -1,0 +1,849 @@
+; Module name resolution (docs/modules.md).
+;
+; Runs after each module is built into its own Program and before type
+; checking. Every top-level definition gets an internal name that is unique
+; in the program: the root module's names are unchanged, another module's
+; are "<prefix>.<name>" with the prefix from sources.ovo (its file name).
+; References written as `alias.name` or as directly imported names are
+; rewritten to internal names, so the type checker and the backend still see
+; one flat program; only displays strip the prefix (short-name).
+
+(import "sources.ovo" _ *)
+(import "surface.ovo" _ *)
+(import "syntax.ovo" _ *)
+(import "typeck.ovo" _ *)
+(import "util.ovo" _ *)
+
+(struct Binding (
+    (field name string)
+    (field internal string)
+    ; "fn", "builtin" (a decl bound to the builtin of its name), "struct",
+    ; "enum" or "variant"
+    (field kind string)
+    (field module int)
+))
+
+; The variants of one enum, so importing or exporting the enum carries them.
+(struct VariantGroup (
+    (field enum-internal string)
+    (field bindings (array Binding))
+))
+
+(struct ModScope (
+    (field locals (array Binding))
+    (field exports (array Binding))
+    (field direct (array Binding))
+    ; per entry of the module's reexports: already resolved?
+    (field reexported (array bool))
+))
+
+(struct Resolver (
+    (field f Fail)
+    (field loaded Loaded)
+    (field programs (array Program))
+    (field scopes (array ModScope))
+    (field groups (array VariantGroup))
+    ; modules taking part (a compile-time program uses a subset)
+    (field active (array bool))
+    ; internal-name prefix of @std/syntax.ovo, or "-" when it is not loaded
+    (field syntax-prefix string)
+))
+
+(export (fn internal-name ((param prefix string) (param name string)) string (
+    (if (= prefix "") name (+ prefix "." name))
+)))
+
+; The name without its module prefix, as values display it.
+(export (fn short-name ((param name string)) string (
+    (let items (chars name))
+    (let index (- (len items) 1))
+    (while (>= index 0)
+        (if (= (at items index) ".") (return (drop-chars name (+ index 1))) unit)
+        (set index (- index 1))
+    )
+    name
+)))
+
+(fn qualified? ((param name string)) bool (
+    (>= (index-of-char name ".") 0)
+))
+
+(fn find-binding-named ((param bindings (array Binding)) (param name string)) int (
+    (let index 0)
+    (while (< index (len bindings))
+        (if (= (. (at bindings index) name) name) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn find-binding-internal ((param bindings (array Binding)) (param internal string)) int (
+    (let index 0)
+    (while (< index (len bindings))
+        (if (= (. (at bindings index) internal) internal) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn variant-group ((param r Resolver) (param enum-internal string)) (array Binding) (
+    (let index 0)
+    (while (< index (len (. r groups)))
+        (let group (at (. r groups) index))
+        (if (= (. group enum-internal) enum-internal) (return (. group bindings)) unit)
+        (set index (+ index 1))
+    )
+    (array)
+))
+
+; Appends `binding` (and an enum's variants) to `bindings` under `name`,
+; unless already present. Returns false when `name` is taken by another
+; definition.
+(fn add-binding ((param r Resolver) (param bindings (array Binding)) (param binding Binding)) bool (
+    (let existing (find-binding-named bindings (. binding name)))
+    (if (>= existing 0)
+        (return (= (. (at bindings existing) internal) (. binding internal)))
+        unit)
+    (push bindings binding)
+    (if (= (. binding kind) "enum")
+        (do
+            (let variants (variant-group r (. binding internal)))
+            (let index 0)
+            (while (< index (len variants))
+                (let variant (at variants index))
+                (if (< (find-binding-named bindings (. variant name)) 0) (push bindings variant) unit)
+                (set index (+ index 1))
+            )
+        )
+        unit)
+    true
+))
+
+(fn module-of ((param r Resolver) (param index int)) ModuleUnit (
+    (at (. (. r loaded) modules) index)
+))
+
+(fn scope-of ((param r Resolver) (param index int)) ModScope (
+    (at (. r scopes) index)
+))
+
+; --- 1: definitions -----------------------------------------------------------
+
+(fn collect-locals ((param r Resolver) (param module int)) Unit (
+    (let prefix (. (module-of r module) prefix))
+    (let program (at (. r programs) module))
+    (let locals (. (scope-of r module) locals))
+    (let index 0)
+    (while (< index (len (. program fns)))
+        (let function (at (. program fns) index))
+        (let name (. function name))
+        (let kind (if (and (. function declared) (>= (builtin-arity name) 0)) "builtin" "fn"))
+        (push locals (Binding name (internal-name prefix name) kind module))
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. program structs)))
+        (let name (. (at (. program structs) index) name))
+        (push locals (Binding name (internal-name prefix name) "struct" module))
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. program enums)))
+        (let enumeration (at (. program enums) index))
+        (let enum-internal (internal-name prefix (. enumeration name)))
+        (push locals (Binding (. enumeration name) enum-internal "enum" module))
+        (let variants (array Binding) (array))
+        (let variant-index 0)
+        (while (< variant-index (len (. enumeration variants)))
+            (let name (. (at (. enumeration variants) variant-index) name))
+            (let variant (Binding name (internal-name prefix name) "variant" module))
+            (push locals variant)
+            (push variants variant)
+            (set variant-index (+ variant-index 1))
+        )
+        (push (. r groups) (VariantGroup enum-internal variants))
+        (set index (+ index 1))
+    )
+))
+
+; --- 2: own exports ------------------------------------------------------------
+
+(fn collect-own-exports ((param r Resolver) (param module int)) Unit (
+    (let unit-info (module-of r module))
+    (let scope (scope-of r module))
+    (let index 0)
+    (while (< index (len (. unit-info exported)))
+        (let found (find-binding-named (. scope locals) (at (. unit-info exported) index)))
+        (if (>= found 0)
+            (do
+                (add-binding r (. scope exports) (at (. scope locals) found))
+                unit
+            )
+            unit)
+        (set index (+ index 1))
+    )
+))
+
+; --- 3: imports and re-exports -------------------------------------------------
+
+; Names `decl` brings into the importing module unqualified, given the
+; target's current exports.
+(fn direct-bindings ((param r Resolver) (param import-decl ImportDecl)) (array Binding) (
+    (let target (. (scope-of r (. import-decl module)) exports))
+    (if (. import-decl star) (return target) unit)
+    (let result (array Binding) (array))
+    (let index 0)
+    (while (< index (len (. import-decl names)))
+        (let found (find-binding-named target (at (. import-decl names) index)))
+        (if (>= found 0)
+            (do
+                (add-binding r result (at target found))
+                unit
+            )
+            unit)
+        (set index (+ index 1))
+    )
+    result
+))
+
+(fn rebuild-direct ((param r Resolver) (param module int)) Unit (
+    (let scope (scope-of r module))
+    (set-field scope direct (array))
+    (let imports (. (module-of r module) imports))
+    (let index 0)
+    (while (< index (len imports))
+        (let bindings (direct-bindings r (at imports index)))
+        (let binding-index 0)
+        (while (< binding-index (len bindings))
+            (add-binding r (. scope direct) (at bindings binding-index))
+            (set binding-index (+ binding-index 1))
+        )
+        (set index (+ index 1))
+    )
+))
+
+(fn import-with-alias ((param r Resolver) (param module int) (param alias string)) int (
+    (let imports (. (module-of r module) imports))
+    (let index 0)
+    (while (< index (len imports))
+        (if (= (. (at imports index) alias) alias) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+; Binding for `name` as written in `module`, or index -1 in a Binding with
+; kind "" when there is none. Never reports errors.
+(fn lookup-name ((param r Resolver) (param module int) (param name string)) Binding (
+    (let none (Binding name name "" -1))
+    (if (qualified? name)
+        (do
+            (let parts (split name "."))
+            (if (not (= (len parts) 2)) (return none) unit)
+            (let decl-index (import-with-alias r module (at parts 0)))
+            (if (< decl-index 0) (return none) unit)
+            (let import-decl (at (. (module-of r module) imports) decl-index))
+            (let exports (. (scope-of r (. import-decl module)) exports))
+            (let found (find-binding-named exports (at parts 1)))
+            (if (< found 0) none (at exports found))
+        )
+        (do
+            (let scope (scope-of r module))
+            (let found (find-binding-named (. scope locals) name))
+            (if (>= found 0) (return (at (. scope locals) found)) unit)
+            (set found (find-binding-named (. scope direct) name))
+            (if (>= found 0) (at (. scope direct) found) none)
+        ))
+))
+
+(fn resolve-reexports ((param r Resolver)) Unit (
+    (let modules (. (. r loaded) modules))
+    (let pending 0)
+    (let index 0)
+    (while (< index (len modules))
+        (let count (len (. (at modules index) reexports)))
+        (let flags (. (scope-of r index) reexported))
+        (let k 0)
+        (while (< k count)
+            ; modules outside the active set have nothing to resolve
+            (push flags (not (at (. r active) index)))
+            (set k (+ k 1))
+        )
+        (set pending (+ pending count))
+        (set index (+ index 1))
+    )
+    (let progress true)
+    (while progress
+        (set progress false)
+        (set index 0)
+        (while (< index (len modules))
+            (rebuild-direct r index)
+            (let unit-info (at modules index))
+            (let scope (scope-of r index))
+            (let k 0)
+            (while (< k (len (. unit-info reexports)))
+                (if (at (. scope reexported) k)
+                    unit
+                    (do
+                        (let written (at (. unit-info reexports) k))
+                        (let found (lookup-name r index written))
+                        (if (= (. found kind) "")
+                            unit
+                            (do
+                                (let exported
+                                    (Binding (short-name written) (. found internal) (. found kind)
+                                        (. found module)))
+                                (if (not (add-binding r (. scope exports) exported))
+                                    (return
+                                        (fail-at (. r f) (at (. unit-info reexport-spans) k)
+                                            (+ "'" (short-name written)
+                                                "' is exported more than once")))
+                                    unit)
+                                (set-at (. scope reexported) k true)
+                                (set progress true)
+                            ))
+                    ))
+                (set k (+ k 1))
+            )
+            (set index (+ index 1))
+        )
+    )
+    (set index 0)
+    (while (< index (len modules))
+        (let unit-info (at modules index))
+        (let k 0)
+        (while (< k (len (. unit-info reexports)))
+            (if (at (. (scope-of r index) reexported) k)
+                unit
+                (return
+                    (fail-at (. r f) (at (. unit-info reexport-spans) k)
+                        (+ "cannot re-export '" (at (. unit-info reexports) k)
+                            "': no such name is defined or imported here"))))
+            (set k (+ k 1))
+        )
+        (set index (+ index 1))
+    )
+))
+
+; --- 4: checking imports --------------------------------------------------------
+
+(fn check-imports ((param r Resolver) (param module int)) Unit (
+    (let unit-info (module-of r module))
+    (let scope (scope-of r module))
+    (rebuild-direct r module)
+    (let imports (. unit-info imports))
+    (let index 0)
+    (while (< index (len imports))
+        (let import-decl (at imports index))
+        (let target-path (. (module-of r (. import-decl module)) path))
+        (let exports (. (scope-of r (. import-decl module)) exports))
+        (let name-index 0)
+        (while (< name-index (len (. import-decl names)))
+            (let name (at (. import-decl names) name-index))
+            (if (< (find-binding-named exports name) 0)
+                (return
+                    (fail-at (. r f) (at (. import-decl name-spans) name-index)
+                        (+ "'" name "' is not exported by module '" target-path "'")))
+                unit)
+            (set name-index (+ name-index 1))
+        )
+        (let bindings (direct-bindings r import-decl))
+        (let binding-index 0)
+        (while (< binding-index (len bindings))
+            (let binding (at bindings binding-index))
+            (let local (find-binding-named (. scope locals) (. binding name)))
+            (if (and (>= local 0)
+                    (not (= (. (at (. scope locals) local) internal) (. binding internal))))
+                (return
+                    (fail-at (. r f) (. import-decl span)
+                        (+ "'" (. binding name) "' imported from '" target-path
+                            "' conflicts with a definition in this module")))
+                unit)
+            (let other (find-binding-named (. scope direct) (. binding name)))
+            (if (and (>= other 0)
+                    (not (= (. (at (. scope direct) other) internal) (. binding internal))))
+                (return
+                    (fail-at (. r f) (. import-decl span)
+                        (+ "'" (. binding name) "' is imported from more than one module")))
+                unit)
+            (set binding-index (+ binding-index 1))
+        )
+        (set index (+ index 1))
+    )
+))
+
+; --- 5: rewriting -----------------------------------------------------------------
+
+; Internal name for a reference written `name` in `module`. Names that do
+; not resolve are returned unchanged for the type checker to report, except
+; `alias.name` with a known alias, which reports the missing export.
+(fn resolve-ref ((param r Resolver) (param module int) (param name string) (param span Span)) string (
+    (if (qualified? name)
+        (do
+            ; Not a reference to a known module alias (".x", "a.b.c", "nope.x"):
+            ; leave it for the type checker, as the seed would report it.
+            (let parts (split name "."))
+            (if (or (not (= (len parts) 2)) (= (at parts 0) "") (= (at parts 1) ""))
+                (return name)
+                unit)
+            (if (< (import-with-alias r module (at parts 0)) 0) (return name) unit)
+            (let found (lookup-name r module name))
+            (if (= (. found kind) "")
+                (do
+                    (fail-at (. r f) span
+                        (+ "'" (at parts 1) "' is not exported by module '" (at parts 0) "'"))
+                    name
+                )
+                (. found internal))
+        )
+        (do
+            (let found (lookup-name r module name))
+            (if (= (. found kind) "") name (. found internal))
+        ))
+))
+
+(fn rw-type ((param r Resolver) (param module int) (param ty TypeX)) TypeX (
+    (match ty
+        (case TName (name span) (TName (resolve-ref r module name span) span))
+        (case TArray (inner span) (TArray (rw-type r module inner) span))
+    )
+))
+
+(fn rw-exprs ((param r Resolver) (param module int) (param exprs (array Expr))) Unit (
+    (let index 0)
+    (while (< index (len exprs))
+        (rw-expr r module (at exprs index))
+        (set index (+ index 1))
+    )
+))
+
+(fn rw-expr ((param r Resolver) (param module int) (param expr Expr)) Unit (
+    (if (. (. r f) failed) (return) unit)
+    (match (. expr kind)
+        (case ELet (name ann value)
+            (match ann
+                (case SomeTypeX (ty)
+                    (set-field expr kind (ELet name (SomeTypeX (rw-type r module ty)) value))
+                )
+                (case NoTypeX () unit)
+            )
+            (rw-expr r module value)
+        )
+        (case ESet (name value) (rw-expr r module value))
+        (case EIf (cond then-branch else-branch)
+            (rw-expr r module cond)
+            (rw-expr r module then-branch)
+            (rw-expr r module else-branch)
+        )
+        (case EWhile (cond body)
+            (rw-expr r module cond)
+            (rw-exprs r module body)
+        )
+        (case EDo (body) (rw-exprs r module body))
+        (case ECall (name args)
+            (let found (lookup-name r module name))
+            (let builtin (short-name (. found internal)))
+            (if (and (= (. found kind) "builtin") (= (len args) (builtin-arity builtin)))
+                ; a declared builtin: call the builtin itself (a wrong argument
+                ; count stays a call, reported against the declaration)
+                (set-field expr kind (EBuiltin builtin args))
+                (set-field expr kind (ECall (resolve-ref r module name (. expr span)) args)))
+            (rw-exprs r module args)
+        )
+        (case EField (object field-name) (rw-expr r module object))
+        (case ESetField (object field-name value)
+            (rw-expr r module object)
+            (rw-expr r module value)
+        )
+        (case EArray (elements) (rw-exprs r module elements))
+        (case EAt (target index)
+            (rw-expr r module target)
+            (rw-expr r module index)
+        )
+        (case ESetAt (target index value)
+            (rw-expr r module target)
+            (rw-expr r module index)
+            (rw-expr r module value)
+        )
+        (case EPush (target value)
+            (rw-expr r module target)
+            (rw-expr r module value)
+        )
+        (case ELen (value) (rw-expr r module value))
+        (case EToStr (value) (rw-expr r module value))
+        (case EPrint (newline stderr template args)
+            (rw-expr r module template)
+            (rw-exprs r module args)
+        )
+        (case EBinary (op operands) (rw-exprs r module operands))
+        (case EAnd (operands) (rw-exprs r module operands))
+        (case EOr (operands) (rw-exprs r module operands))
+        (case ENot (operand) (rw-expr r module operand))
+        (case EBuiltin (name args) (rw-exprs r module args))
+        (case EQuasi (template)
+            (set-field expr kind (. (quasi-expr r module template (. expr span)) kind))
+        )
+        (case EMatch (scrutinee arms else-branch)
+            (rw-expr r module scrutinee)
+            (let index 0)
+            (while (< index (len arms))
+                (let arm (at arms index))
+                (match (. arm pattern)
+                    (case PVariant (name)
+                        (set-field arm pattern
+                            (PVariant (resolve-ref r module name (. arm span))))
+                    )
+                    (else unit)
+                )
+                (rw-exprs r module (. arm body))
+                (set index (+ index 1))
+            )
+            (match else-branch
+                (case SomeBody (body) (rw-exprs r module body))
+                (case NoBody () unit)
+            )
+        )
+        (case EReturn (value)
+            (match value
+                (case SomeExpr (returned) (rw-expr r module returned))
+                (case NoExpr () unit)
+            )
+        )
+        (else unit)
+    )
+))
+
+; --- quasi --------------------------------------------------------------------
+;
+; (quasi template) becomes calls building @std/syntax.ovo values: an atom
+; or string becomes (Atom text (Loc 0 0)) / (Str ...), where Loc 0 0 means
+; "at the macro call"; a list becomes (List (concat (array part...)) loc),
+; each part being (array element) or, for (unquote-splice e), e itself;
+; (unquote e) is e.
+
+(fn syntax-name ((param r Resolver) (param name string)) string (
+    (+ (. r syntax-prefix) "." name)
+))
+
+(fn plain ((param kind ExprKind) (param span Span)) Expr (
+    (Expr kind span (TyNever))
+))
+
+(fn syntax-call ((param r Resolver) (param name string) (param args (array Expr)) (param span Span)) Expr (
+    (plain (ECall (syntax-name r name) args) span)
+))
+
+(fn here ((param r Resolver) (param span Span)) Expr (
+    (syntax-call r "Loc" (array (plain (EInt 0) span) (plain (EInt 0) span)) span)
+))
+
+(fn unquoted ((param r Resolver) (param module int) (param node Node)) Expr (
+    (let built (build-expr (. r f) node))
+    (rw-expr r module built)
+    built
+))
+
+(fn quasi-expr ((param r Resolver) (param module int) (param node Node) (param span Span)) Expr (
+    (if (= (. r syntax-prefix) "-")
+        (do
+            (fail-at (. r f) span "quasi needs the Syntax type: import \"@std/syntax.ovo\"")
+            (return (plain (EUnit) span))
+        )
+        unit)
+    (match (. node kind)
+        (case NodeAtom (text)
+            (syntax-call r "Atom" (array (plain (EStr text) span) (here r span)) span)
+        )
+        (case NodeStr (text)
+            (syntax-call r "Str" (array (plain (EStr text) span) (here r span)) span)
+        )
+        (case NodeList (items)
+            (if (form-head? node "unquote")
+                (do
+                    (if (not (= (len items) 2))
+                        (do
+                            (fail-at (. r f) (. node span) "unquote expects one expression")
+                            (return (plain (EUnit) span))
+                        )
+                        unit)
+                    (return (unquoted r module (at items 1)))
+                )
+                unit)
+            (if (form-head? node "unquote-splice")
+                (do
+                    (fail-at (. r f) (. node span) "unquote-splice is only valid inside a list")
+                    (return (plain (EUnit) span))
+                )
+                unit)
+            (let parts (array Expr) (array))
+            (let index 0)
+            (while (< index (len items))
+                (let item (at items index))
+                (if (form-head? item "unquote-splice")
+                    (do
+                        (let pieces (list-items item))
+                        (if (not (= (len pieces) 2))
+                            (do
+                                (fail-at (. r f) (. item span) "unquote-splice expects one expression")
+                                (return (plain (EUnit) span))
+                            )
+                            unit)
+                        (push parts (unquoted r module (at pieces 1)))
+                    )
+                    (push parts (plain (EArray (array (quasi-expr r module item span))) span)))
+                (if (. (. r f) failed) (return (plain (EUnit) span)) unit)
+                (set index (+ index 1))
+            )
+            (syntax-call r "List"
+                (array (syntax-call r "concat" (array (plain (EArray parts) span)) span) (here r span))
+                span)
+        )
+    )
+))
+
+(fn rewrite-module ((param r Resolver) (param module int)) Unit (
+    (let prefix (. (module-of r module) prefix))
+    (let program (at (. r programs) module))
+    (let index 0)
+    (while (< index (len (. program fns)))
+        (let function (at (. program fns) index))
+        (set-field function name (internal-name prefix (. function name)))
+        (let param-index 0)
+        (while (< param-index (len (. function params)))
+            (let param-def (at (. function params) param-index))
+            (set-field param-def ty (rw-type r module (. param-def ty)))
+            (set param-index (+ param-index 1))
+        )
+        (set-field function ret (rw-type r module (. function ret)))
+        (rw-exprs r module (. function body))
+        (if (. (. r f) failed) (return) unit)
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. program structs)))
+        (let structure (at (. program structs) index))
+        (set-field structure name (internal-name prefix (. structure name)))
+        (let field-index 0)
+        (while (< field-index (len (. structure fields)))
+            (let field-def (at (. structure fields) field-index))
+            (set-field field-def ty (rw-type r module (. field-def ty)))
+            (set field-index (+ field-index 1))
+        )
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. program enums)))
+        (let enumeration (at (. program enums) index))
+        (set-field enumeration name (internal-name prefix (. enumeration name)))
+        (let variant-index 0)
+        (while (< variant-index (len (. enumeration variants)))
+            (let variant (at (. enumeration variants) variant-index))
+            (set-field variant name (internal-name prefix (. variant name)))
+            (let payload (array TypeX) (array))
+            (let payload-index 0)
+            (while (< payload-index (len (. variant payload)))
+                (push payload (rw-type r module (at (. variant payload) payload-index)))
+                (set payload-index (+ payload-index 1))
+            )
+            (set-field variant payload payload)
+            (set variant-index (+ variant-index 1))
+        )
+        (set index (+ index 1))
+    )
+))
+
+; --- 6: public interfaces ---------------------------------------------------------
+
+; First struct or enum of `module` that is not exported and appears in `ty`,
+; or "".
+(fn private-type-in ((param r Resolver) (param module int) (param ty TypeX)) string (
+    (match ty
+        (case TArray (inner span) (private-type-in r module inner))
+        (case TName (name span)
+            (let scope (scope-of r module))
+            (let local (find-binding-internal (. scope locals) name))
+            (if (and (>= local 0)
+                    (or (= (. (at (. scope locals) local) kind) "struct")
+                        (= (. (at (. scope locals) local) kind) "enum"))
+                    (< (find-binding-internal (. scope exports) name) 0))
+                (short-name name)
+                "")
+        )
+    )
+))
+
+(fn exported-here? ((param r Resolver) (param module int) (param internal string)) bool (
+    (>= (find-binding-internal (. (scope-of r module) exports) internal) 0)
+))
+
+(fn private-type-error ((param r Resolver) (param span Span) (param kind string) (param name string) (param private string)) Unit (
+    (fail-at (. r f) span
+        (+ "exported " kind " '" (short-name name) "' exposes the private type '" private
+            "'; export it too"))
+))
+
+(fn check-public-interfaces ((param r Resolver) (param module int)) Unit (
+    (let program (at (. r programs) module))
+    (let index 0)
+    (while (< index (len (. program fns)))
+        (let function (at (. program fns) index))
+        (if (exported-here? r module (. function name))
+            (do
+                (let types (array TypeX) (array (. function ret)))
+                (let param-index 0)
+                (while (< param-index (len (. function params)))
+                    (insert types param-index (. (at (. function params) param-index) ty))
+                    (set param-index (+ param-index 1))
+                )
+                (let type-index 0)
+                (while (< type-index (len types))
+                    (let private (private-type-in r module (at types type-index)))
+                    (if (= private "")
+                        unit
+                        (return
+                            (private-type-error r (. function span) "function" (. function name)
+                                private)))
+                    (set type-index (+ type-index 1))
+                )
+            )
+            unit)
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. program structs)))
+        (let structure (at (. program structs) index))
+        (if (exported-here? r module (. structure name))
+            (do
+                (let field-index 0)
+                (while (< field-index (len (. structure fields)))
+                    (let private
+                        (private-type-in r module (. (at (. structure fields) field-index) ty)))
+                    (if (= private "")
+                        unit
+                        (return
+                            (private-type-error r (. structure span) "struct" (. structure name)
+                                private)))
+                    (set field-index (+ field-index 1))
+                )
+            )
+            unit)
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. program enums)))
+        (let enumeration (at (. program enums) index))
+        (if (exported-here? r module (. enumeration name))
+            (do
+                (let variant-index 0)
+                (while (< variant-index (len (. enumeration variants)))
+                    (let payload (. (at (. enumeration variants) variant-index) payload))
+                    (let payload-index 0)
+                    (while (< payload-index (len payload))
+                        (let private (private-type-in r module (at payload payload-index)))
+                        (if (= private "")
+                            unit
+                            (return
+                                (private-type-error r (. enumeration span) "enum"
+                                    (. enumeration name) private)))
+                        (set payload-index (+ payload-index 1))
+                    )
+                    (set variant-index (+ variant-index 1))
+                )
+            )
+            unit)
+        (set index (+ index 1))
+    )
+))
+
+; --- driver -----------------------------------------------------------------------
+
+; Index of @std/syntax.ovo among the loaded modules, or -1.
+(export (fn syntax-module ((param loaded Loaded)) int (
+    (module-index-of loaded (normalize-path (+ (. loaded std-dir) "/syntax.ovo")))
+)))
+
+; Resolves names across the per-module programs of the `active` modules
+; (an import-closed set) and merges them into one program.
+(export (fn resolve-modules (
+    (param f Fail)
+    (param loaded Loaded)
+    (param programs (array Program))
+    (param active (array bool))
+) Program (
+    (let syntax (syntax-module loaded))
+    (let prefix (if (< syntax 0) "-" (. (at (. loaded modules) syntax) prefix)))
+    (let r (Resolver f loaded programs (array) (array) active prefix))
+    (let count (len programs))
+    (let index 0)
+    (while (< index count)
+        (push (. r scopes) (ModScope (array) (array) (array) (array)))
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index count)
+        (collect-locals r index)
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index count)
+        (collect-own-exports r index)
+        (set index (+ index 1))
+    )
+    (resolve-reexports r)
+    (set index 0)
+    (while (and (< index count) (not (. f failed)))
+        (if (at active index) (check-imports r index) unit)
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (and (< index count) (not (. f failed)))
+        (if (at active index) (rewrite-module r index) unit)
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (and (< index count) (not (. f failed)))
+        (if (at active index) (check-public-interfaces r index) unit)
+        (set index (+ index 1))
+    )
+    (let merged (Program (array) (array) (array)))
+    (set index 0)
+    (while (< index count)
+        (let program (if (at active index) (at programs index) (Program (array) (array) (array))))
+        (let k 0)
+        (while (< k (len (. program fns)))
+            (push (. merged fns) (at (. program fns) k))
+            (set k (+ k 1))
+        )
+        (set k 0)
+        (while (< k (len (. program structs)))
+            (push (. merged structs) (at (. program structs) k))
+            (set k (+ k 1))
+        )
+        (set k 0)
+        (while (< k (len (. program enums)))
+            (push (. merged enums) (at (. program enums) k))
+            (set k (+ k 1))
+        )
+        (set index (+ index 1))
+    )
+    merged
+)))
+
+; Builds each module's Program and resolves them into one; diagnostics go
+; to `f` (loading must have succeeded).
+(export (fn build-modules ((param f Fail) (param loaded Loaded)) Program (
+    (let programs (array Program) (array))
+    (let index 0)
+    (while (< index (len (. loaded modules)))
+        (push programs (build-program f (. (at (. loaded modules) index) nodes)))
+        (if (. f failed) (return (Program (array) (array) (array))) unit)
+        (set index (+ index 1))
+    )
+    (let active (array bool) (array))
+    (set index 0)
+    (while (< index (len programs))
+        (push active true)
+        (set index (+ index 1))
+    )
+    (resolve-modules f loaded programs active)
+)))

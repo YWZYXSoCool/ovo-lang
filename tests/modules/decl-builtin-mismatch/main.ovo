@@ -1,0 +1,2 @@
+(decl upper ((param text int)) string)
+(fn main () Unit ())

@@ -1,0 +1,2 @@
+(import "nowhere.ovo" lib)
+(fn main () Unit ())

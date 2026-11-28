@@ -1,0 +1,72 @@
+; @std/syntax.ovo: syntax trees, as macros receive and return them.
+;
+; Every node carries a Loc. Nodes passed to a macro keep the location of
+; their source text; a node built with Loc 0 0 (as `quasi` and the helpers
+; below do) is placed at the macro call.
+
+(export
+    (struct Loc ((field line int) (field col int)))
+
+    (enum Syntax (
+        (case Atom string Loc)
+        (case Str string Loc)
+        (case List (array Syntax) Loc)))
+
+    ; The arrays concatenated (what (unquote-splice ...) in quasi uses).
+    (fn concat ((param parts (array (array Syntax)))) (array Syntax) (
+        (let result (array Syntax) (array))
+        (let index 0)
+        (while (< index (len parts))
+            (let part (at parts index))
+            (let k 0)
+            (while (< k (len part))
+                (push result (at part k))
+                (set k (+ k 1))
+            )
+            (set index (+ index 1))
+        )
+        result
+    ))
+
+    (fn atom ((param text string)) Syntax ((Atom text (Loc 0 0))))
+    (fn string-node ((param text string)) Syntax ((Str text (Loc 0 0))))
+    (fn list-node ((param items (array Syntax))) Syntax ((List items (Loc 0 0))))
+
+    (fn atom? ((param node Syntax)) bool (
+        (match node (case Atom (text loc) true) (else false))
+    ))
+
+    (fn string-node? ((param node Syntax)) bool (
+        (match node (case Str (text loc) true) (else false))
+    ))
+
+    (fn list-node? ((param node Syntax)) bool (
+        (match node (case List (items loc) true) (else false))
+    ))
+
+    ; The text of an atom or string node, else "".
+    (fn text-of ((param node Syntax)) string (
+        (match node
+            (case Atom (text loc) text)
+            (case Str (text loc) text)
+            (case List (items loc) ""))
+    ))
+
+    ; The elements of a list node, else an empty array.
+    (fn items-of ((param node Syntax)) (array Syntax) (
+        (match node
+            (case List (items loc) items)
+            (else (array)))
+    ))
+
+    (fn loc-of ((param node Syntax)) Loc (
+        (match node
+            (case Atom (text loc) loc)
+            (case Str (text loc) loc)
+            (case List (items loc) loc))
+    ))
+
+    ; A name no other gensym call in this compilation returns, for
+    ; temporaries a macro introduces (available only during expansion).
+    (decl gensym ((param prefix string)) string)
+)

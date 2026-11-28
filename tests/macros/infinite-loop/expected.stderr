@@ -1,0 +1,3 @@
+tests/macros/infinite-loop/main.ovo:2:33: error: error in macro 'spin': macro evaluation took too many steps (an infinite loop?) (at tests/macros/infinite-loop/lib.ovo:4:24)
+(fn main () Unit ((println "{}" (lib.spin))))
+                                ^

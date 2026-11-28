@@ -1,0 +1,2 @@
+(import "lib.ovo" _ (forever))
+(fn main () Unit ((forever 1)))

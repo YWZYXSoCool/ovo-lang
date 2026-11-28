@@ -667,10 +667,12 @@ Rust 解释器负责定义可观察行为：类型检查、求值顺序、错误
 3. 解释器或字节码执行器，跑通现有测试。
 4. 代码生成后端与优化。
 
-自举编译器按版本存放在 `compilers/` 下，见 `docs/bootstrap.md` 第 3 节。当前版本 v0（`compilers/v0/compiler.ovo`，单文件）已实现完整前端与 LLVM 后端：
+自举编译器按版本存放在 `compilers/` 下，当前版本是 v2（`compilers/v2/`，见 `docs/bootstrap.md` 第 3 节；更早的版本只在 git 标签中）。v2 由 ovoc-v1 构建，命令行：
 
-- `ovo run compilers/v0/compiler.ovo <file.ovo>`：词法与语法分析（对应 `src/lexer.rs`、`src/parser.rs`），输出 S-表达式 AST 或词法/语法错误。
-- `ovo run compilers/v0/compiler.ovo check <file.ovo>`：再做表单解析与类型检查（对应 `src/surface.rs`、`src/typeck.rs`）。诊断写到标准错误，格式与 `ovo check` 一致，出错时退出码为 1。
-- `ovo run compilers/v0/compiler.ovo build <file.ovo> -o <output>`：检查通过后生成 LLVM IR，并调用 clang（默认 `clang-18`，可用 `--cc` 指定）与 `compilers/v0/runtime/`（可用 `--runtime` 指定）中的 C 运行时链接成可执行文件，其行为与 `ovo run` 一致；加 `--emit-llvm` 时只输出 LLVM IR。v0 已能编译自身并达到不动点，见 `docs/bootstrap.md`。
+- `ovoc <file.ovo>`：词法与语法分析（对应 `src/lexer.rs`、`src/parser.rs`），输出 S-表达式 AST 或词法/语法错误。
+- `ovoc check <file.ovo> [包选项]`：再做宏展开、表单解析、模块名字解析与类型检查。诊断写到标准错误，格式与 `ovo check` 一致，出错时退出码为 1。
+- `ovoc expand <file.ovo> [包选项]`：打印宏展开后的全部模块（每个模块前有 `;; module <路径>`，导入写成解析后的路径，导出的定义写在 `(export ...)` 中）；输出可以被编译器原样读回。
+- `ovoc build <file.ovo> -o <output> [--emit-llvm] [--runtime <dir>] [--cc <clang>] [--link <file>]... [包选项]`：检查通过后生成 LLVM IR，并调用 clang（默认 `clang-18`）与 C 运行时链接成可执行文件，其行为与 `ovo run` 一致；加 `--emit-llvm` 时只输出 LLVM IR。
+- 包选项：`--std <dir>` 指定 `@std/` 的目录，`--pkg <名字>=<目录>` 指定 `@<名字>/` 的目录（可多次）。编译器不认识清单与依赖，这些由包管理器 `ovos` 负责，见 `docs/ovos.md`。
 
 `tests/selfhost_check.rs` 用手写用例和确定性的变异模糊测试逐字比对两者的诊断输出与退出码。

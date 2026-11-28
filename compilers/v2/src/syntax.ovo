@@ -1,0 +1,409 @@
+; Tokens, lexer and S-expression parser (mirrors src/lexer.rs, src/parser.rs).
+
+
+
+(export (struct Span (
+    (field line int)
+    (field col int)
+)))
+
+(export (enum TokenKind (
+    (case LParen)
+    (case RParen)
+    (case Atom string)
+    (case Str string)
+    (case Eof)
+)))
+
+(export (struct Token (
+    (field kind TokenKind)
+    (field span Span)
+)))
+
+(enum CharClass (
+    (case LineFeed)
+    (case Blank)
+    (case Semicolon)
+    (case OpenParen)
+    (case CloseParen)
+    (case DoubleQuote)
+    (case EscapeLead)
+    (case Plain)
+))
+
+(enum EscapeKind (
+    (case InputEnd)
+    (case Newline)
+    (case LowerN)
+    (case LowerT)
+    (case LowerR)
+    (case Backslash)
+    (case QuoteChar)
+    (case Unknown)
+))
+
+(export (struct Lexer (
+    (field input (array string))
+    (field pos int)
+    (field line int)
+    (field col int)
+    (field tokens (array Token))
+    (field failed bool)
+    (field message string)
+    (field error-span Span)
+)))
+
+(export (enum LexResult (
+    (case Tokens (array Token))
+    (case Failure string Span)
+)))
+
+(export (struct Node (
+    (field kind NodeKind)
+    (field span Span)
+)))
+
+(export (enum NodeKind (
+    (case NodeAtom string)
+    (case NodeStr string)
+    (case NodeList (array Node))
+)))
+
+(export (struct Parser (
+    (field tokens (array Token))
+    (field pos int)
+    (field failed bool)
+    (field message string)
+    (field error-span Span)
+)))
+
+(export (enum ParseResult (
+    (case ParsedNodes (array Node))
+    (case ParseFailure string Span)
+)))
+
+(fn peek ((param lexer Lexer)) string (
+    (if (< (. lexer pos) (len (. lexer input)))
+        (at (. lexer input) (. lexer pos))
+        "")
+))
+
+(fn eof? ((param lexer Lexer)) bool (
+    (= (peek lexer) "")
+))
+
+(fn capture-span ((param lexer Lexer)) Span (
+    (Span (. lexer line) (. lexer col))
+))
+
+(fn advance ((param lexer Lexer)) Unit (
+    (if (= (peek lexer) "\n")
+        (do
+            (set-field lexer line (+ (. lexer line) 1))
+            (set-field lexer col 1)
+        )
+        (set-field lexer col (+ (. lexer col) 1))
+    )
+    (set-field lexer pos (+ (. lexer pos) 1))
+))
+
+(fn emit ((param lexer Lexer) (param kind TokenKind) (param span Span)) Unit (
+    (push (. lexer tokens) (Token kind span))
+))
+
+(fn fail-lexer ((param lexer Lexer) (param message string) (param span Span)) Unit (
+    (if (not (. lexer failed))
+        (do
+            (set-field lexer failed true)
+            (set-field lexer message message)
+            (set-field lexer error-span span)
+        )
+        ()
+    )
+))
+
+(fn char-class ((param ch string)) CharClass (
+    (match ch
+        (case "\n" (LineFeed))
+        (case ";" (Semicolon))
+        (case "(" (OpenParen))
+        (case ")" (CloseParen))
+        (case "\"" (DoubleQuote))
+        (case "\\" (EscapeLead))
+        (else () (if (whitespace? ch) (Blank) (Plain)))
+    )
+))
+
+(fn escape-kind ((param ch string)) EscapeKind (
+    (match ch
+        (case "" (InputEnd))
+        (case "\n" (Newline))
+        (case "n" (LowerN))
+        (case "t" (LowerT))
+        (case "r" (LowerR))
+        (case "\\" (Backslash))
+        (case "\"" (QuoteChar))
+        (else () (Unknown))
+    )
+))
+
+(fn delimiter? ((param ch string)) bool (
+    (match (char-class ch)
+        (case LineFeed () true)
+        (case Blank () true)
+        (case Semicolon () true)
+        (case OpenParen () true)
+        (case CloseParen () true)
+        (case DoubleQuote () true)
+        (else () false)
+    )
+))
+
+(fn skip-comment ((param lexer Lexer)) Unit (
+    (advance lexer)
+    (while (and (not (eof? lexer)) (not (= (peek lexer) "\n")))
+        (advance lexer)
+    )
+))
+
+(fn scan-atom ((param lexer Lexer) (param span Span)) Unit (
+    (let text "")
+    (while (and (not (eof? lexer)) (not (delimiter? (peek lexer))))
+        (set text (+ text (peek lexer)))
+        (advance lexer)
+    )
+    (emit lexer (Atom text) span)
+))
+
+(fn scan-escape ((param lexer Lexer) (param span Span)) string (
+    (advance lexer)
+    (let escape (peek lexer))
+    (match (escape-kind escape)
+        (case InputEnd ()
+            (fail-lexer lexer "unterminated string literal" span)
+            ""
+        )
+        (case Newline ()
+            (advance lexer)
+            "\n"
+        )
+        (case LowerN ()
+            (advance lexer)
+            "\n"
+        )
+        (case LowerT ()
+            (advance lexer)
+            "\t"
+        )
+        (case LowerR ()
+            (advance lexer)
+            "\r"
+        )
+        (case Backslash ()
+            (advance lexer)
+            "\\"
+        )
+        (case QuoteChar ()
+            (advance lexer)
+            "\""
+        )
+        (case Unknown ()
+            (fail-lexer lexer (+ "unknown string escape '\\" (+ escape "'")) span)
+            ""
+        )
+    )
+))
+
+(fn scan-string ((param lexer Lexer)) Unit (
+    (let span (capture-span lexer))
+    (let text "")
+    (advance lexer)
+    (while (not (. lexer failed))
+        (let ch (peek lexer))
+        (if (= ch "")
+            (fail-lexer lexer "unterminated string literal" span)
+            (match (char-class ch)
+                (case DoubleQuote ()
+                    (advance lexer)
+                    (emit lexer (Str text) span)
+                    (return)
+                )
+                (case EscapeLead ()
+                    (set text (+ text (scan-escape lexer span)))
+                )
+                (case LineFeed ()
+                    (advance lexer)
+                    (set text (+ text "\n"))
+                )
+                (else ()
+                    (advance lexer)
+                    (set text (+ text ch))
+                )
+            )
+        )
+    )
+))
+
+(fn scan-token ((param lexer Lexer)) Unit (
+    (let span (capture-span lexer))
+    (let ch (peek lexer))
+    (match (char-class ch)
+        (case LineFeed ()
+            (advance lexer)
+        )
+        (case Blank ()
+            (advance lexer)
+        )
+        (case Semicolon ()
+            (skip-comment lexer)
+        )
+        (case OpenParen ()
+            (advance lexer)
+            (emit lexer (LParen) span)
+        )
+        (case CloseParen ()
+            (advance lexer)
+            (emit lexer (RParen) span)
+        )
+        (case DoubleQuote ()
+            (scan-string lexer)
+        )
+        (else ()
+            (scan-atom lexer span)
+        )
+    )
+))
+
+; Source files are numbered (the main file is 0). File k's line numbers are
+; offset by k * 2^32, so a Span identifies its file without another field;
+; the C runtime decodes the same packing from the `line` it receives.
+(fn file-line-base ((param file int)) int (
+    (* file 4294967296)
+))
+
+(export (fn span-file ((param span Span)) int (
+    (/ (. span line) 4294967296)
+)))
+
+(export (fn span-line ((param span Span)) int (
+    (% (. span line) 4294967296)
+)))
+
+(export (fn tokenize ((param source string)) LexResult (
+    (tokenize-file source 0)
+)))
+
+(export (fn tokenize-file ((param source string) (param file int)) LexResult (
+    (let tokens (array Token) (array))
+    (let first-line (+ 1 (file-line-base file)))
+    (let lexer (Lexer (chars source) 0 first-line 1 tokens false "" (Span first-line 1)))
+    (while (and (not (eof? lexer)) (not (. lexer failed)))
+        (scan-token lexer)
+    )
+    (if (. lexer failed)
+        (Failure (. lexer message) (. lexer error-span))
+        (do
+            (push (. lexer tokens) (Token (Eof) (capture-span lexer)))
+            (Tokens (. lexer tokens))
+        )
+    )
+)))
+
+(fn current-token ((param parser Parser)) Token (
+    (if (< (. parser pos) (len (. parser tokens)))
+        (at (. parser tokens) (. parser pos))
+        (at (. parser tokens) (- (len (. parser tokens)) 1))
+    )
+))
+
+(fn advance-token ((param parser Parser)) Unit (
+    (set-field parser pos (+ (. parser pos) 1))
+))
+
+(fn eof-token? ((param parser Parser)) bool (
+    (= (. (current-token parser) kind) (Eof))
+))
+
+(fn fail-parser ((param parser Parser) (param message string) (param span Span)) Unit (
+    (if (not (. parser failed))
+        (do
+            (set-field parser failed true)
+            (set-field parser message message)
+            (set-field parser error-span span)
+        )
+        ()
+    )
+))
+
+(fn error-node ((param span Span)) Node (
+    (Node (NodeList (array)) span)
+))
+
+(fn parse-failure ((param parser Parser) (param message string) (param span Span)) Node (
+    (fail-parser parser message span)
+    (error-node span)
+))
+
+(fn parse-node ((param parser Parser) (param depth int)) Node (
+    (let token (current-token parser))
+    (let span (. token span))
+    (if (> depth 1000)
+        (parse-failure parser "expression nesting is too deep" span)
+        (match (. token kind)
+            (case LParen ()
+                (parse-list parser span depth)
+            )
+            (case RParen ()
+                (parse-failure parser "unexpected ')'" span)
+            )
+            (case Atom (text)
+                (advance-token parser)
+                (Node (NodeAtom text) span)
+            )
+            (case Str (text)
+                (advance-token parser)
+                (Node (NodeStr text) span)
+            )
+            (case Eof ()
+                (parse-failure parser "unexpected end of input" span)
+            )
+        )
+    )
+))
+
+(fn parse-list ((param parser Parser) (param span Span) (param depth int)) Node (
+    (advance-token parser)
+    (let items (array Node) (array))
+    (let done false)
+    (while (and (not done) (not (. parser failed)))
+        (match (. (current-token parser) kind)
+            (case Eof ()
+                (fail-parser parser "unclosed '('" span)
+                (set done true)
+            )
+            (case RParen ()
+                (advance-token parser)
+                (set done true)
+            )
+            (else ()
+                (push items (parse-node parser (+ depth 1)))
+            )
+        )
+    )
+    (if (. parser failed)
+        (error-node span)
+        (Node (NodeList items) span)
+    )
+))
+
+(export (fn parse-tokens ((param tokens (array Token))) ParseResult (
+    (let parser (Parser tokens 0 false "" (Span 1 1)))
+    (let nodes (array Node) (array))
+    (while (and (not (eof-token? parser)) (not (. parser failed)))
+        (push nodes (parse-node parser 0))
+    )
+    (if (. parser failed)
+        (ParseFailure (. parser message) (. parser error-span))
+        (ParsedNodes nodes)
+    )
+)))

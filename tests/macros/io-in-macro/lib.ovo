@@ -1,0 +1,2 @@
+(import "@std/syntax.ovo" _ *)
+(export (macro embed ((param path Syntax)) Syntax ((string-node (read-file (text-of path))))))

@@ -1,0 +1,4 @@
+circle 2 | Shape.Circle(2) | area 12
+rect from Point(0, 0) to Point(3, 4) | Shape.Rect(Point(0, 0), Point(3, 4)) | area 12
+dot | Shape.Dot | area 0
+Point(5, 2) 5

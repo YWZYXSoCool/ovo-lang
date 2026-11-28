@@ -1,0 +1,3 @@
+tests/macros/quasi-without-syntax/main.ovo:1:20: error: quasi needs the Syntax type: import "@std/syntax.ovo"
+(fn helper () int ((quasi x)))
+                   ^

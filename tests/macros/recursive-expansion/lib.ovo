@@ -1,0 +1,2 @@
+(import "@std/syntax.ovo" _ *)
+(export (macro forever ((param x Syntax)) Syntax ((quasi (forever (unquote x))))))

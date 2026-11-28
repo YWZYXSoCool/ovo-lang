@@ -1,6 +1,10 @@
-//! Differential tests: `compilers/v0/compiler.ovo check` (the self-hosted front end, run
-//! by the reference interpreter) must produce exactly the diagnostics and exit
-//! status of the Rust front end.
+//! Differential tests: `check` in the self-hosted front ends must produce
+//! exactly the diagnostics and exit status of the Rust front end. Every
+//! source is checked by v0 (from its git tag) run by the reference
+//! interpreter and, when clang is available, by each active version's native
+//! compiler (built by tests/common).
+
+mod common;
 
 use std::fs;
 use std::path::PathBuf;
@@ -8,7 +12,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ovo_lang::{DEFAULT_DEPTH_LIMIT, compile_source, error, run_source_with_io};
 
-const COMPILER: &str = include_str!("../compilers/v0/compiler.ovo");
+/// v0's single-file source (from its git tag), which the seed can run.
+fn v0_source() -> Option<&'static str> {
+    static SOURCE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SOURCE
+        .get_or_init(|| common::file_at("v0", "compilers/v0/compiler.ovo"))
+        .as_deref()
+}
 
 static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
 
@@ -34,7 +44,8 @@ fn selfhost(path: &str) -> (String, i32) {
     let mut out = Vec::new();
     let mut err = Vec::new();
     let args = vec!["check".to_string(), path.to_string()];
-    let status = match run_source_with_io(COMPILER, &mut out, &mut err, DEFAULT_DEPTH_LIMIT, &args)
+    let compiler = v0_source().expect("v0 source");
+    let status = match run_source_with_io(compiler, &mut out, &mut err, DEFAULT_DEPTH_LIMIT, &args)
     {
         Ok(status) => status,
         Err(failure) => panic!("compiler.ovo failed on {}: {:?}", path, failure),
@@ -50,18 +61,64 @@ fn selfhost(path: &str) -> (String, i32) {
     )
 }
 
+/// Native compilers of every version (empty without clang).
+fn natives() -> &'static [PathBuf] {
+    static NONE: [PathBuf; 0] = [];
+    match common::clang() {
+        Some(clang) => {
+            static ACTIVE: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+            ACTIVE.get_or_init(|| {
+                common::active_versions()
+                    .into_iter()
+                    .map(|version| common::native_compiler(&clang, version))
+                    .collect()
+            })
+        }
+        None => &NONE,
+    }
+}
+
+/// What every self-hosted `check` reports for `path`, labeled.
+fn all_selfhost(path: &str) -> Vec<(String, (String, i32))> {
+    let mut results = Vec::new();
+    if v0_source().is_some() {
+        results.push(("v0 (interpreted)".to_string(), selfhost(path)));
+    }
+    for (version, compiler) in common::active_versions().into_iter().zip(natives()) {
+        let output = std::process::Command::new(compiler)
+            .args(["check", path])
+            .output()
+            .expect("cannot run native compiler");
+        assert!(
+            output.stdout.is_empty(),
+            "{} check wrote to stdout",
+            version
+        );
+        results.push((
+            format!("{} (native)", version),
+            (
+                String::from_utf8_lossy(&output.stderr).to_string(),
+                output.status.code().unwrap_or(-1),
+            ),
+        ));
+    }
+    results
+}
+
 fn assert_same(source: &str) {
     let path = temp_path();
     fs::write(&path, source).expect("cannot write temp file");
     let display = path.to_string_lossy().to_string();
     let expected = reference(&display, source);
-    let actual = selfhost(&display);
+    let results = all_selfhost(&display);
     let _ = fs::remove_file(&path);
-    assert_eq!(
-        actual, expected,
-        "diagnostics differ for source:\n{}",
-        source
-    );
+    for (label, actual) in results {
+        assert_eq!(
+            actual, expected,
+            "{}: diagnostics differ for source:\n{}",
+            label, source
+        );
+    }
 }
 
 fn assert_all(sources: &[&str]) {
@@ -92,7 +149,9 @@ fn accepts_valid_programs() {
 
 #[test]
 fn checks_itself() {
-    assert_same(COMPILER);
+    if let Some(source) = v0_source() {
+        assert_same(source);
+    }
 }
 
 #[test]
@@ -722,5 +781,7 @@ fn missing_file_matches_the_cli() {
     let display = path.to_string_lossy().to_string();
     let error = fs::read_to_string(&path).expect_err("temp file should not exist");
     let expected = format!("error: cannot read '{}': {}\n", display, error);
-    assert_eq!(selfhost(&display), (expected, 1));
+    for (label, actual) in all_selfhost(&display) {
+        assert_eq!(actual, (expected.clone(), 1), "{}", label);
+    }
 }

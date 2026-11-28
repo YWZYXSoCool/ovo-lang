@@ -1,0 +1,8 @@
+; Listed names are usable unqualified; listing an enum brings its variants.
+(import "util.ovo" _ (twice Color))
+(import "more.ovo" m *)
+
+(fn main () Unit (
+    (println "{} {} {}" (twice 21) (Red) (= (Green) (Green)))
+    (println "{} {} {}" (triple 2) (m.triple 3) (m.name))
+))

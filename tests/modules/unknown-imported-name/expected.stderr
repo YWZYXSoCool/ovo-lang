@@ -1,0 +1,3 @@
+tests/modules/unknown-imported-name/main.ovo:1:26: error: 'nope' is not exported by module 'tests/modules/unknown-imported-name/lib.ovo'
+(import "lib.ovo" lib (f nope))
+                         ^

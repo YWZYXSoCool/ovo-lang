@@ -1,0 +1,30 @@
+(import "@std/syntax.ovo" _ *)
+
+(export
+    ; (unless cond body): body when cond is false
+    (macro unless ((param cond Syntax) (param body Syntax)) Syntax (
+        (quasi (if (unquote cond) unit (unquote body)))
+    ))
+
+    ; (swap! a b) on two variables, through a gensym temporary
+    (macro swap! ((param a Syntax) (param b Syntax)) Syntax (
+        (let tmp (atom (gensym "tmp")))
+        (quasi (do
+            (let (unquote tmp) (unquote a))
+            (set (unquote a) (unquote b))
+            (set (unquote b) (unquote tmp))))
+    ))
+
+    ; (all-of x...): and over any number of operands, true when none
+    (macro all-of ((param operands (array Syntax))) Syntax (
+        (if (= (len operands) 0) (return (atom "true")) unit)
+        (if (= (len operands) 1) (return (at operands 0)) unit)
+        (quasi (and (unquote-splice operands)))
+    ))
+
+    ; (define-getter name value): a top-level function, computed at compile time
+    (macro define-getter ((param name Syntax) (param value Syntax)) Syntax (
+        (let doubled (* 2 (parse-int (text-of value))))
+        (quasi (fn (unquote name) () int ((unquote (atom (str doubled))))))
+    ))
+)

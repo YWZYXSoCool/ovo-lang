@@ -1,0 +1,2 @@
+(decl abs ((param x int)) int)
+(fn main () Unit ())

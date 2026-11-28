@@ -1,0 +1,3 @@
+tests/macros/wrong-arity/main.ovo:2:33: error: macro 'pair' expects 2 argument(s), found 1
+(fn main () Unit ((println "{}" (lib.pair 1))))
+                                ^

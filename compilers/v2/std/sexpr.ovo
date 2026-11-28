@@ -1,0 +1,139 @@
+; @std/sexpr.ovo: reading S-expression text (configuration files and the
+; like) into Syntax trees. Same lexical rules as ovo source: `;` comments,
+; atoms, "strings" with \n \t \r \\ \" escapes, and parentheses.
+
+(import "syntax.ovo" _ *)
+
+(export
+    (enum ReadResult (
+        (case Read (array Syntax))
+        ; message, line, column
+        (case ReadError string int int)))
+
+    (fn read-text ((param text string)) ReadResult (
+        (let reader (Reader (chars text) 0 1 1 false "" 0 0))
+        (let forms (array Syntax) (array))
+        (skip-blank reader)
+        (while (and (not (at-end? reader)) (not (. reader failed)))
+            (push forms (read-form reader))
+            (skip-blank reader)
+        )
+        (if (. reader failed)
+            (ReadError (. reader message) (. reader error-line) (. reader error-col))
+            (Read forms))
+    ))
+)
+
+(struct Reader (
+    (field input (array string))
+    (field pos int)
+    (field line int)
+    (field col int)
+    (field failed bool)
+    (field message string)
+    (field error-line int)
+    (field error-col int)
+))
+
+(fn at-end? ((param r Reader)) bool ((>= (. r pos) (len (. r input)))))
+
+(fn peek ((param r Reader)) string (
+    (if (at-end? r) "" (at (. r input) (. r pos)))
+))
+
+(fn advance ((param r Reader)) Unit (
+    (if (= (peek r) "\n")
+        (do
+            (set-field r line (+ (. r line) 1))
+            (set-field r col 1)
+        )
+        (set-field r col (+ (. r col) 1)))
+    (set-field r pos (+ (. r pos) 1))
+))
+
+(fn fail ((param r Reader) (param message string) (param line int) (param col int)) Syntax (
+    (if (. r failed)
+        unit
+        (do
+            (set-field r failed true)
+            (set-field r message message)
+            (set-field r error-line line)
+            (set-field r error-col col)
+        ))
+    (Atom "" (Loc line col))
+))
+
+(fn skip-blank ((param r Reader)) Unit (
+    (while (not (at-end? r))
+        (let ch (peek r))
+        (if (= ch ";")
+            (while (and (not (at-end? r)) (not (= (peek r) "\n"))) (advance r))
+            (if (whitespace? ch) (advance r) (return)))
+    )
+))
+
+(fn delimiter? ((param ch string)) bool (
+    (or (= ch "") (= ch "(") (= ch ")") (= ch "\"") (= ch ";") (whitespace? ch))
+))
+
+(fn read-form ((param r Reader)) Syntax (
+    (let line (. r line))
+    (let col (. r col))
+    (let ch (peek r))
+    (if (= ch "(") (return (read-list r line col)) unit)
+    (if (= ch ")") (return (fail r "unexpected ')'" line col)) unit)
+    (if (= ch "\"") (return (read-string r line col)) unit)
+    (let parts (array string) (array))
+    (while (not (delimiter? (peek r)))
+        (push parts (peek r))
+        (advance r)
+    )
+    (Atom (join parts "") (Loc line col))
+))
+
+(fn read-list ((param r Reader) (param line int) (param col int)) Syntax (
+    (advance r)
+    (let items (array Syntax) (array))
+    (skip-blank r)
+    (while (not (= (peek r) ")"))
+        (if (at-end? r) (return (fail r "unclosed '('" line col)) unit)
+        (push items (read-form r))
+        (if (. r failed) (return (Atom "" (Loc line col))) unit)
+        (skip-blank r)
+    )
+    (advance r)
+    (List items (Loc line col))
+))
+
+(fn read-string ((param r Reader) (param line int) (param col int)) Syntax (
+    (advance r)
+    (let parts (array string) (array))
+    (while (not (= (peek r) "\""))
+        (if (at-end? r) (return (fail r "unterminated string" line col)) unit)
+        (let ch (peek r))
+        (if (= ch "\\")
+            (do
+                (let escape-line (. r line))
+                (let escape-col (. r col))
+                (advance r)
+                (let next (peek r))
+                (match next
+                    (case "n" (push parts "\n"))
+                    (case "t" (push parts "\t"))
+                    (case "r" (push parts "\r"))
+                    (case "\\" (push parts "\\"))
+                    (case "\"" (push parts "\""))
+                    (else
+                        (return
+                            (fail r (+ "unknown string escape '\\" next "'") escape-line escape-col)))
+                )
+                (advance r)
+            )
+            (do
+                (push parts ch)
+                (advance r)
+            ))
+    )
+    (advance r)
+    (Str (join parts "") (Loc line col))
+))

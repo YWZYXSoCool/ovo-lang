@@ -1,0 +1,2 @@
+(import "@std/strings.ovo" text)
+(fn main () Unit ((println "{}" (text.upper "a" "b"))))

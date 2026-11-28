@@ -1,0 +1,3 @@
+tests/include/include-inside-function/main.ovo:2:20: error: include forms are only allowed at top level
+(fn main () Unit ((include "x.ovo")))
+                   ^

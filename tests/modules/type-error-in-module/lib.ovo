@@ -1,0 +1,2 @@
+(export (fn f () int (
+    "not an int")))

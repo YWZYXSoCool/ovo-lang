@@ -1,0 +1,3 @@
+(import "lib.ovo" _ (f))
+(fn f () int (0))
+(fn main () Unit ())

@@ -1,0 +1,3 @@
+(import "@std/syntax.ovo" _ *)
+(macro bad ((param n int)) Syntax ((atom "x")))
+(fn main () Unit ())

@@ -1,0 +1,4 @@
+; even.ovo and odd.ovo import each other.
+(import "even.ovo" even)
+
+(fn main () Unit ((println "{} {}" (even.even? 10) (even.even? 7))))

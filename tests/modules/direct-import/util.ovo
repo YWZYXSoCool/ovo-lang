@@ -1,0 +1,4 @@
+(export
+    (fn twice ((param n int)) int ((* 2 n)))
+    (enum Color ((case Red) (case Green)))
+)

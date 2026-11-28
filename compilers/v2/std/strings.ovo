@@ -1,0 +1,111 @@
+; @std/strings.ovo: string functions. Positions and lengths count
+; characters (Unicode scalar values), like the `len` and `chars` builtins.
+
+(export
+    (decl upper ((param text string)) string)
+    (decl lower ((param text string)) string)
+    (decl trim ((param text string)) string)
+    (decl chars ((param text string)) (array string))
+    (decl whitespace? ((param text string)) bool)
+    (decl starts-with ((param text string) (param prefix string)) bool)
+    (decl ends-with ((param text string) (param suffix string)) bool)
+    (decl split ((param text string) (param separator string)) (array string))
+    (decl join ((param parts (array string)) (param separator string)) string)
+    (decl replace ((param text string) (param from string) (param to string)) string)
+    (decl bytes ((param text string)) (array int))
+    (decl ord ((param character string)) int)
+    (decl chr ((param code int)) string)
+
+    ; Character position of the first `needle` in `text`, or -1. An empty
+    ; needle is found at 0.
+    (fn index-of ((param text string) (param needle string)) int (
+        (find-from text needle 0)
+    ))
+
+    ; Like index-of, starting the search at character `start`.
+    (fn find-from ((param text string) (param needle string) (param start int)) int (
+        (let hay (chars text))
+        (let pattern (chars needle))
+        (let index (max start 0))
+        (while (<= (+ index (len pattern)) (len hay))
+            (if (matches-at hay pattern index) (return index) unit)
+            (set index (+ index 1))
+        )
+        -1
+    ))
+
+    ; Characters [start, end) of `text`; a runtime error outside 0..len.
+    (fn substring ((param text string) (param start int) (param end int)) string (
+        (join (slice (chars text) start end) "")
+    ))
+
+    (fn repeat ((param text string) (param count int)) string (
+        (let parts (array string) (array))
+        (let index 0)
+        (while (< index count)
+            (push parts text)
+            (set index (+ index 1))
+        )
+        (join parts "")
+    ))
+
+    ; `text` preceded by copies of `fill` until it is `width` characters long.
+    (fn pad-left ((param text string) (param width int) (param fill string)) string (
+        (+ (repeat fill (- width (len text))) text)
+    ))
+
+    (fn pad-right ((param text string) (param width int) (param fill string)) string (
+        (+ text (repeat fill (- width (len text))))
+    ))
+
+    (fn reverse ((param text string)) string (
+        (let items (chars text))
+        (let parts (array string) (array))
+        (let index (- (len items) 1))
+        (while (>= index 0)
+            (push parts (at items index))
+            (set index (- index 1))
+        )
+        (join parts "")
+    ))
+
+    ; Lines split at "\n" or "\r\n"; a final line ending adds no empty line.
+    (fn lines ((param text string)) (array string) (
+        (let pieces (split text "\n"))
+        (let result (array string) (array))
+        (let index 0)
+        (while (< index (len pieces))
+            (let piece (at pieces index))
+            (if (< (+ index 1) (len pieces))
+                (push result
+                    (if (ends-with piece "\r") (substring piece 0 (- (len piece) 1)) piece))
+                (if (= piece "") unit (push result piece)))
+            (set index (+ index 1))
+        )
+        result
+    ))
+
+    (fn empty? ((param text string)) bool ((= text "")))
+
+    (fn ascii-digit? ((param character string)) bool (
+        (and (= (len character) 1) (contains "0123456789" character))
+    ))
+
+    (fn ascii-letter? ((param character string)) bool (
+        (and (= (len character) 1)
+            (contains "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" character))
+    ))
+
+    (fn ascii-alphanumeric? ((param character string)) bool (
+        (or (ascii-digit? character) (ascii-letter? character))
+    ))
+)
+
+(fn matches-at ((param hay (array string)) (param pattern (array string)) (param start int)) bool (
+    (let index 0)
+    (while (< index (len pattern))
+        (if (= (at hay (+ start index)) (at pattern index)) unit (return false))
+        (set index (+ index 1))
+    )
+    true
+))

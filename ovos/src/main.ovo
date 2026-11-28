@@ -1,0 +1,157 @@
+; ovos: the ovo package manager and build tool.
+;
+;   ovos new <name>            create a package
+;   ovos build                 compile the package's program into target/<name>
+;   ovos run [-- <args>...]    build, then run it
+;   ovos check                 type check without building
+;   ovos expand                print every module after macro expansion
+;   ovos update                re-resolve git dependencies, rewriting ovos.lock
+;   ovos clean                 remove target/
+;
+; Global options: --ovoc <path>, --runtime <dir>, --std <dir> override the
+; toolchain ovos was built with (the @toolchain/ package). The compiler
+; itself knows nothing about packages: ovos reads manifests, resolves
+; dependencies and hands the compiler one --pkg <name>=<dir>/src per package.
+
+(import "@std/io.ovo" io)
+(import "@std/paths.ovo" paths)
+(import "@std/strings.ovo" text)
+(import "@toolchain/toolchain.ovo" toolchain)
+(import "manifest.ovo" _ *)
+(import "resolve.ovo" _ *)
+
+(struct Settings (
+    (field ovoc string)
+    (field runtime string)
+    (field std string)
+    (field command string)
+    ; arguments after the command (for run: the program's)
+    (field rest (array string))))
+
+(fn usage () string (
+    (text.join
+        (array
+            "usage: ovos [--ovoc <path>] [--runtime <dir>] [--std <dir>] <command>"
+            "commands:"
+            "  new <name>          create a package"
+            "  build               compile the package into target/<name>"
+            "  run [-- <args>...]  build, then run it"
+            "  check               type check without building"
+            "  expand              print every module after macro expansion"
+            "  update              re-resolve git dependencies, rewriting ovos.lock"
+            "  clean               remove target/")
+        "\n")
+))
+
+(fn parse-settings ((param args (array string))) Settings (
+    (let settings
+        (Settings (toolchain.ovoc) (toolchain.runtime) (toolchain.std) "" (array)))
+    (let index 0)
+    (while (< index (len args))
+        (let arg (at args index))
+        (if (= (. settings command) "")
+            (if (text.starts-with arg "--")
+                (do
+                    (if (>= (+ index 1) (len args)) (die (+ "missing value after " arg)) unit)
+                    (let value (at args (+ index 1)))
+                    (match arg
+                        (case "--ovoc" (set-field settings ovoc value))
+                        (case "--runtime" (set-field settings runtime value))
+                        (case "--std" (set-field settings std value))
+                        (else (die (+ "unknown option " arg "\n" (usage))))
+                    )
+                    (set index (+ index 1))
+                )
+                (set-field settings command arg))
+            (push (. settings rest) arg))
+        (set index (+ index 1)))
+    settings
+))
+
+(fn load-root () Manifest (
+    (let loaded (read-manifest "."))
+    (if (not (. loaded ok)) (die (. loaded error)) unit)
+    (. loaded manifest)
+))
+
+(fn package-flags ((param resolution Resolution) (param settings Settings)) (array string) (
+    (let flags (array string) (array "--std" (. settings std)))
+    (let index 0)
+    (while (< index (len (. resolution packages)))
+        (let package (at (. resolution packages) index))
+        (push flags "--pkg")
+        (push flags (+ (. package name) "=" (paths.join-path (. package dir) "src")))
+        (set index (+ index 1)))
+    flags
+))
+
+; The program's entry file, or exits for a library.
+(fn main-file ((param m Manifest)) string (
+    (if (= (. m main) "")
+        (die (+ "package '" (. m name) "' is a library (no (main \"...\") in ovos.ovo); nothing to "
+            "build or run"))
+        unit)
+    (. m main)
+))
+
+(fn compile ((param settings Settings) (param command string)) Unit (
+    (let root (load-root))
+    (let resolution (resolve root false))
+    (let args (array string) (array command (main-file root)))
+    (let flags (package-flags resolution settings))
+    (let index 0)
+    (while (< index (len flags))
+        (push args (at flags index))
+        (set index (+ index 1)))
+    (if (= command "build")
+        (do
+            (io.run-process "mkdir" (array "-p" "target"))
+            (push args "-o")
+            (push args (paths.join-path "target" (. root name)))
+            (push args "--runtime")
+            (push args (. settings runtime))
+            (eprintln "   Compiling {} v{}" (. root name) (. root version))
+        )
+        unit)
+    (let status (io.run-process (. settings ovoc) args))
+    (if (= status 0) unit (exit 1))
+))
+
+(fn command-new ((param settings Settings)) Unit (
+    (if (not (= (len (. settings rest)) 1)) (die "usage: ovos new <name>") unit)
+    (let name (at (. settings rest) 0))
+    (if (not (valid-name? name)) (die (+ "invalid package name '" name "'")) unit)
+    (if (io.file-exists? (paths.join-path name "ovos.ovo")) (die (+ name "/ovos.ovo already exists")) unit)
+    (run "mkdir" (array "-p" (paths.join-path name "src")) "creating the package directory")
+    (io.write-lines (paths.join-path name "ovos.ovo")
+        (array
+            (+ "(package (name \"" name "\") (version \"0.1.0\") (main \"src/main.ovo\"))")
+            "(dependencies)"))
+    (io.write-lines (paths.join-path name "src/main.ovo")
+        (array "(fn main () Unit (" (+ "    (println \"hello from " name "\")") "))"))
+    (io.write-lines (paths.join-path name ".gitignore") (array "/target"))
+    (eprintln "     Created package '{}'" name)
+))
+
+(fn command-run ((param settings Settings)) Unit (
+    (compile settings "build")
+    (let root (load-root))
+    (let args (. settings rest))
+    (if (and (> (len args) 0) (= (at args 0) "--")) (set args (slice args 1 (len args))) unit)
+    (exit (io.run-process (paths.join-path "target" (. root name)) args))
+))
+
+(fn main ((param args (array string))) Unit (
+    (let settings (parse-settings args))
+    (match (. settings command)
+        (case "new" (command-new settings))
+        (case "build" (compile settings "build"))
+        (case "run" (command-run settings))
+        (case "check" (compile settings "check"))
+        (case "expand" (compile settings "expand"))
+        (case "update" (do (resolve (load-root) true) unit))
+        (case "clean" (run "rm" (array "-rf" "target") "removing target"))
+        (case "" (println "{}" (usage)))
+        (else (die (+ "unknown command '" (. settings command) "'\n" (usage))))
+    )
+))

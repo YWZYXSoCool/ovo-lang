@@ -1,0 +1,14 @@
+(import "macros.ovo" m (unless))
+
+(m.define-getter answer 21)
+
+(fn main () Unit (
+    (let x 1)
+    (let y 2)
+    (m.swap! x y)
+    (println "{} {}" x y)
+    (unless (> x y) (println "not printed"))
+    (unless (< x y) (println "x={} is not less than y={}" x y))
+    (println "{} {} {}" (m.all-of) (m.all-of (= x 2) (= y 1)) (m.all-of true false true))
+    (println "answer {}" (answer))
+))

@@ -1,0 +1,54 @@
+; @std/math.ovo: integer helpers and number conversions.
+
+(export
+    (decl parse-int ((param text string)) int)
+    (decl parse-float ((param text string)) float)
+    (decl to-int ((param value float)) int)
+    (decl to-float ((param value int)) float)
+
+    (fn gcd ((param a int) (param b int)) int (
+        (let x (abs a))
+        (let y (abs b))
+        (while (> y 0)
+            (let rest (% x y))
+            (set x y)
+            (set y rest)
+        )
+        x
+    ))
+
+    ; base raised to a non-negative exponent; overflow is a runtime error.
+    (fn pow ((param base int) (param exponent int)) int (
+        (let result 1)
+        (let index 0)
+        (while (< index exponent)
+            (set result (* result base))
+            (set index (+ index 1))
+        )
+        result
+    ))
+
+    (fn clamp ((param value int) (param low int) (param high int)) int (
+        (min (max value low) high)
+    ))
+
+    (fn sign ((param value int)) int (
+        (if (> value 0) 1 (if (< value 0) -1 0))
+    ))
+
+    ; Digits of a non-negative value in base 2 to 16 (lowercase letters).
+    (fn to-base ((param value int) (param base int)) string (
+        (if (= value 0) (return "0") unit)
+        (let digits (chars "0123456789abcdef"))
+        (let parts (array string) (array))
+        (let rest value)
+        (while (> rest 0)
+            (insert parts 0 (at digits (% rest base)))
+            (set rest (/ rest base))
+        )
+        (join parts "")
+    ))
+
+    (fn to-hex ((param value int)) string ((to-base value 16)))
+    (fn to-binary ((param value int)) string ((to-base value 2)))
+)

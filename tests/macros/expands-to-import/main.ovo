@@ -1,0 +1,3 @@
+(import "lib.ovo" lib)
+(lib.sneaky)
+(fn main () Unit ())

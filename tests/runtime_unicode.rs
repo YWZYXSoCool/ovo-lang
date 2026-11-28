@@ -1,15 +1,20 @@
 //! Unicode tables for the C runtime are generated from the Rust toolchain's
 //! own behavior, so the runtime matches the reference interpreter by
-//! construction. This test checks the committed `compilers/v0/runtime/ovo_unicode_data.c`
-//! is current (regenerate with `OVO_BLESS=1 cargo test --test runtime_unicode`)
-//! and that the C string operations match the interpreter's builtins.
+//! construction. For every active version this checks the committed
+//! `compilers/<version>/runtime/ovo_unicode_data.c` is current (regenerate
+//! with `OVO_BLESS=1 cargo test --test runtime_unicode`) and that the C
+//! string operations match the interpreter's builtins.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const DATA_PATH: &str = "compilers/v0/runtime/ovo_unicode_data.c";
+mod common;
+
+fn data_path(version: &str) -> String {
+    format!("{}/ovo_unicode_data.c", common::runtime(version))
+}
 
 fn scalars() -> impl Iterator<Item = char> {
     (0u32..=0x10FFFF).filter_map(char::from_u32)
@@ -140,35 +145,36 @@ fn generate() -> String {
 #[test]
 fn unicode_tables_are_current() {
     let generated = generate();
-    if std::env::var_os("OVO_BLESS").is_some() {
-        std::fs::write(DATA_PATH, &generated).expect("cannot write unicode tables");
-        return;
+    let blessing = std::env::var_os("OVO_BLESS").is_some();
+    for version in common::active_versions() {
+        let path = data_path(version);
+        if blessing {
+            std::fs::write(&path, &generated).expect("cannot write unicode tables");
+            continue;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        if committed == generated {
+            continue;
+        }
+        panic!(
+            "{} is stale for this toolchain (Unicode {:?}); regenerate with \
+             OVO_BLESS=1 cargo test --test runtime_unicode",
+            path,
+            char::UNICODE_VERSION
+        );
     }
-    let committed = std::fs::read_to_string(DATA_PATH).unwrap_or_default();
-    assert!(
-        committed == generated,
-        "{} is stale for this toolchain (Unicode {:?}); regenerate with \
-         OVO_BLESS=1 cargo test --test runtime_unicode",
-        DATA_PATH,
-        char::UNICODE_VERSION
-    );
 }
 
-fn build_driver() -> PathBuf {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ovo_string_driver");
+fn build_driver(version: &str) -> PathBuf {
+    let out = common::work_dir(version).join("ovo_string_driver");
+    let runtime = common::runtime(version);
     let cc = std::env::var("OVO_CC").unwrap_or_else(|_| "cc".to_string());
     let status = Command::new(&cc)
-        .args([
-            "-std=c11",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "compilers/v0/runtime/ovo_string.c",
-            "compilers/v0/runtime/ovo_unicode_data.c",
-            "compilers/v0/runtime/tests/string_driver.c",
-            "-o",
-        ])
+        .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(format!("{}/ovo_string.c", runtime))
+        .arg(format!("{}/ovo_unicode_data.c", runtime))
+        .arg(format!("{}/tests/string_driver.c", runtime))
+        .arg("-o")
         .arg(&out)
         .status()
         .unwrap_or_else(|error| panic!("cannot run C compiler '{}': {}", cc, error));
@@ -245,7 +251,13 @@ fn inputs() -> Vec<String> {
 
 #[test]
 fn string_operations_match_the_interpreter() {
-    let driver = build_driver();
+    for version in common::active_versions() {
+        check_runtime(version);
+    }
+}
+
+fn check_runtime(version: &str) {
+    let driver = build_driver(version);
     let cases = inputs();
     let mut input = String::new();
     for case in &cases {
@@ -292,7 +304,8 @@ fn string_operations_match_the_interpreter() {
     }
     assert!(
         mismatches.is_empty(),
-        "{} mismatches, first ones:\n{}",
+        "{}: {} mismatches, first ones:\n{}",
+        version,
         mismatches.len(),
         mismatches[..mismatches.len().min(20)].join("\n")
     );

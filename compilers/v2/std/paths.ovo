@@ -1,0 +1,57 @@
+; @std/paths.ovo: "/"-separated paths, handled as text (no file system).
+
+(import "strings.ovo" text)
+
+(export
+    ; Resolves "." and ".." segments and repeated separators.
+    (fn normalize ((param path string)) string (
+        (let absolute (text.starts-with path "/"))
+        (let parts (text.split path "/"))
+        (let kept (array string) (array))
+        (let index 0)
+        (while (< index (len parts))
+            (let part (at parts index))
+            (if (or (= part "") (= part "."))
+                unit
+                (if (and (= part "..") (> (len kept) 0) (not (= (at kept (- (len kept) 1)) "..")))
+                    (remove kept (- (len kept) 1))
+                    (if (and (= part "..") absolute) unit (push kept part))))
+            (set index (+ index 1))
+        )
+        (let joined (text.join kept "/"))
+        (if absolute (+ "/" joined) (if (= joined "") "." joined))
+    ))
+
+    ; Everything before the last "/" ("" when there is none, "/" for the root).
+    (fn directory ((param path string)) string (
+        (let at-slash (last-slash path))
+        (if (< at-slash 0) "" (if (= at-slash 0) "/" (text.substring path 0 at-slash)))
+    ))
+
+    (fn file-name ((param path string)) string (
+        (text.substring path (+ (last-slash path) 1) (len path))
+    ))
+
+    ; The file name's text after its last ".", or "".
+    (fn extension ((param path string)) string (
+        (let name (file-name path))
+        (let parts (text.split name "."))
+        (if (or (< (len parts) 2) (= (at parts 0) "")) "" (at parts (- (len parts) 1)))
+    ))
+
+    (fn join-path ((param base string) (param path string)) string (
+        (if (or (= base "") (text.starts-with path "/"))
+            path
+            (if (text.ends-with base "/") (+ base path) (+ base "/" path)))
+    ))
+)
+
+(fn last-slash ((param path string)) int (
+    (let items (chars path))
+    (let index (- (len items) 1))
+    (while (>= index 0)
+        (if (= (at items index) "/") (return index) unit)
+        (set index (- index 1))
+    )
+    -1
+))

@@ -1,0 +1,2 @@
+(export (fn open () int ((secret))))
+(fn secret () int (1))

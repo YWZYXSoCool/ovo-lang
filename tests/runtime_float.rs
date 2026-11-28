@@ -1,25 +1,22 @@
 //! The C runtime's float display must match how the reference interpreter
-//! shows floats (Rust's `f64` Display), bit pattern for bit pattern.
+//! shows floats (Rust's `f64` Display), bit pattern for bit pattern, for
+//! every compiler version's runtime.
+
+mod common;
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-fn build_driver() -> PathBuf {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ovo_float_driver");
+fn build_driver(version: &str) -> PathBuf {
+    let out = common::work_dir(version).join("ovo_float_driver");
+    let runtime = common::runtime(version);
     let cc = std::env::var("OVO_CC").unwrap_or_else(|_| "cc".to_string());
     let status = Command::new(&cc)
-        .args([
-            "-std=c11",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "compilers/v0/runtime/ovo_float.c",
-            "compilers/v0/runtime/tests/float_driver.c",
-            "-lm",
-            "-o",
-        ])
+        .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(format!("{}/ovo_float.c", runtime))
+        .arg(format!("{}/tests/float_driver.c", runtime))
+        .args(["-lm", "-o"])
         .arg(&out)
         .status()
         .unwrap_or_else(|error| panic!("cannot run C compiler '{}': {}", cc, error));
@@ -110,7 +107,13 @@ fn inputs() -> Vec<f64> {
 
 #[test]
 fn float_display_matches_the_interpreter() {
-    let driver = build_driver();
+    for version in common::active_versions() {
+        check_runtime(version);
+    }
+}
+
+fn check_runtime(version: &str) {
+    let driver = build_driver(version);
     let values = inputs();
     let mut input = String::new();
     for value in &values {
@@ -146,7 +149,8 @@ fn float_display_matches_the_interpreter() {
     }
     assert!(
         mismatches.is_empty(),
-        "{} of {} values differ, first ones:\n{}",
+        "{}: {} of {} values differ, first ones:\n{}",
+        version,
         mismatches.len(),
         values.len(),
         mismatches[..mismatches.len().min(20)].join("\n")

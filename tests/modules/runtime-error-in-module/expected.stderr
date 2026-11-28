@@ -1,0 +1,6 @@
+tests/modules/runtime-error-in-module/lib/pick.ovo:3:60: runtime error: array index 0 is out of bounds (length 0)
+(fn nth ((param items (array int)) (param index int)) int ((at items index)))
+                                                           ^
+  in function 'pick.nth' (called at tests/modules/runtime-error-in-module/lib/pick.ovo:1:52)
+  in function 'pick.first' (called at tests/modules/runtime-error-in-module/main.ovo:6:19)
+  in function 'main'

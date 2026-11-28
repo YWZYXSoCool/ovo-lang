@@ -1,0 +1,3 @@
+tests/macros/unquote-outside/main.ovo:1:34: error: unquote is only valid inside quasi
+(fn main () Unit ((println "{}" (unquote 1))))
+                                 ^
