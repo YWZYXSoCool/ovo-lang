@@ -384,6 +384,2654 @@
     )
 ))
 
+; ---------------------------------------------------------------------------
+; Diagnostics shared by surface and typeck.
+;
+; Mirrors the Rust `Result<_, Error>` flow: the first failure is recorded and
+; every caller returns a placeholder value as soon as `failed` is set, so the
+; reported error is the same one the Rust front end stops at.
+; ---------------------------------------------------------------------------
+
+(struct Fail (
+    (field failed bool)
+    (field located bool)
+    (field message string)
+    (field span Span)
+))
+
+(fn new-fail () Fail (
+    (Fail false false "" (Span 0 0))
+))
+
+(fn fail-at ((param f Fail) (param span Span) (param message string)) Unit (
+    (if (. f failed)
+        unit
+        (do
+            (set-field f failed true)
+            (set-field f located true)
+            (set-field f message message)
+            (set-field f span span)
+        )
+    )
+))
+
+(fn fail-anywhere ((param f Fail) (param message string)) Unit (
+    (if (. f failed)
+        unit
+        (do
+            (set-field f failed true)
+            (set-field f located false)
+            (set-field f message message)
+        )
+    )
+))
+
+; ---------------------------------------------------------------------------
+; String helpers.
+; ---------------------------------------------------------------------------
+
+(fn take-chars ((param text string) (param count int)) string (
+    (join (slice (chars text) 0 count) "")
+))
+
+(fn drop-chars ((param text string) (param count int)) string (
+    (let items (chars text))
+    (join (slice items count (len items)) "")
+))
+
+(fn index-of-char ((param text string) (param ch string)) int (
+    (let items (chars text))
+    (let index 0)
+    (while (< index (len items))
+        (if (= (at items index) ch) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn index-of ((param items (array string)) (param item string)) int (
+    (let index 0)
+    (while (< index (len items))
+        (if (= (at items index) item) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn ascii-digit? ((param ch string)) bool (
+    (and (= (len ch) 1) (contains "0123456789" ch))
+))
+
+(fn ascii-letter? ((param ch string)) bool (
+    (and
+        (= (len ch) 1)
+        (contains "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ch))
+))
+
+; Value of an ASCII hexadecimal digit, or -1.
+(fn digit-value ((param ch string)) int (
+    (if (= (len ch) 1)
+        (do
+            (let index (index-of-char "0123456789abcdefABCDEF" ch))
+            (if (< index 16) index (- index 6))
+        )
+        -1
+    )
+))
+
+; ---------------------------------------------------------------------------
+; Surface AST (mirrors src/ast.rs).
+; ---------------------------------------------------------------------------
+
+(enum TypeX (
+    (case TName string Span)
+    (case TArray TypeX Span)
+))
+
+(enum MaybeTypeX (
+    (case NoTypeX)
+    (case SomeTypeX TypeX)
+))
+
+(enum Literal (
+    (case LUnit)
+    (case LInt int)
+    (case LFloat float)
+    (case LBool bool)
+    (case LStr string)
+))
+
+(enum Pattern (
+    (case PVariant string)
+    (case PLiteral Literal)
+))
+
+(struct Expr (
+    (field kind ExprKind)
+    (field span Span)
+))
+
+(struct MatchArm (
+    (field pattern Pattern)
+    (field bindings (array string))
+    (field body (array Expr))
+    (field span Span)
+))
+
+(enum MaybeExpr (
+    (case NoExpr)
+    (case SomeExpr Expr)
+))
+
+(enum MaybeBody (
+    (case NoBody)
+    (case SomeBody (array Expr))
+))
+
+(enum ExprKind (
+    (case EUnit)
+    (case EInt int)
+    (case EFloat float)
+    (case EBool bool)
+    (case EStr string)
+    (case EVar string)
+    (case ELet string MaybeTypeX Expr)
+    (case ESet string Expr)
+    (case EIf Expr Expr Expr)
+    (case EWhile Expr (array Expr))
+    (case EDo (array Expr))
+    (case ECall string (array Expr))
+    (case EField Expr string)
+    (case ESetField Expr string Expr)
+    (case EArray (array Expr))
+    (case EAt Expr Expr)
+    (case ESetAt Expr Expr Expr)
+    (case EPush Expr Expr)
+    (case ELen Expr)
+    (case EToStr Expr)
+    ; newline, stderr, template, arguments
+    (case EPrint bool bool Expr (array Expr))
+    ; canonical operator symbol ("<>" is stored as "!=")
+    (case EBinary string (array Expr))
+    (case EAnd (array Expr))
+    (case EOr (array Expr))
+    (case ENot Expr)
+    (case EBuiltin string (array Expr))
+    (case EMatch Expr (array MatchArm) MaybeBody)
+    (case EReturn MaybeExpr)
+))
+
+(struct Param (
+    (field name string)
+    (field ty TypeX)
+    (field span Span)
+))
+
+(struct FnDef (
+    (field name string)
+    (field params (array Param))
+    (field ret TypeX)
+    (field body (array Expr))
+    (field span Span)
+))
+
+(struct FieldDef (
+    (field name string)
+    (field ty TypeX)
+    (field span Span)
+))
+
+(struct StructDef (
+    (field name string)
+    (field fields (array FieldDef))
+    (field span Span)
+))
+
+(struct VariantDef (
+    (field name string)
+    (field payload (array TypeX))
+    (field span Span)
+))
+
+(struct EnumDef (
+    (field name string)
+    (field variants (array VariantDef))
+    (field span Span)
+))
+
+(struct Program (
+    (field fns (array FnDef))
+    (field structs (array StructDef))
+    (field enums (array EnumDef))
+))
+
+(fn type-span ((param ty TypeX)) Span (
+    (match ty
+        (case TName (name span) span)
+        (case TArray (inner span) span)
+    )
+))
+
+(fn placeholder-expr ((param span Span)) Expr (
+    (Expr (EUnit) span)
+))
+
+(fn placeholder-type ((param span Span)) TypeX (
+    (TName "" span)
+))
+
+; ---------------------------------------------------------------------------
+; Reserved names and builtin table (mirrors surface.rs and ast.rs).
+; ---------------------------------------------------------------------------
+
+(fn keyword? ((param name string)) bool (
+    (contains
+        (array
+            "fn" "struct" "enum" "match" "case" "else" "return" "let" "set"
+            "if" "while" "do" "and" "or" "not" "." "set-field" "array" "at"
+            "set-at" "push" "len" "str" "print" "println" "eprint" "eprintln"
+            "param" "field")
+        name)
+))
+
+; Canonical symbol of a binary operator, or "" when `head` is not one.
+(fn binary-op ((param head string)) string (
+    (match head
+        (case "<>" "!=")
+        (else
+            (if (contains (array "+" "-" "*" "/" "%" "=" "!=" "<" "<=" ">" ">=") head)
+                head
+                ""))
+    )
+))
+
+; Fixed argument count of a builtin (minimum for variadic ones), or -1 when
+; `name` is not a builtin.
+(fn builtin-arity ((param name string)) int (
+    (match name
+        (case "replace" 3)
+        (case "insert" 3)
+        (case "slice" 3)
+        (case "min" 2)
+        (case "max" 2)
+        (case "contains" 2)
+        (case "starts-with" 2)
+        (case "ends-with" 2)
+        (case "split" 2)
+        (case "join" 2)
+        (case "remove" 2)
+        (case "write-file" 2)
+        (case "append-file" 2)
+        (else
+            (if (contains
+                    (array
+                        "abs" "sqrt" "upper" "lower" "trim" "parse-int"
+                        "parse-float" "to-int" "to-float" "read-file"
+                        "read-lines" "file-exists?" "remove-file" "chars"
+                        "whitespace?" "bytes" "ord" "chr" "exit")
+                    name)
+                1
+                -1))
+    )
+))
+
+(fn builtin-variadic? ((param name string)) bool (
+    (or (= name "min") (= name "max"))
+))
+
+(fn reserved-name? ((param name string)) bool (
+    (or
+        (keyword? name)
+        (not (= (binary-op name) ""))
+        (= name "<>")
+        (>= (builtin-arity name) 0)
+        (contains (array "true" "false" "unit") name))
+))
+
+; ---------------------------------------------------------------------------
+; Literal atoms.
+; ---------------------------------------------------------------------------
+
+(enum AtomLit (
+    (case LitNone)
+    (case LitUnit)
+    (case LitBool bool)
+    (case LitInt int)
+    (case LitFloat float)
+))
+
+(enum Digits (
+    (case DigitsOk string)
+    (case DigitsBad)
+))
+
+(fn invalid-number ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (fail-at f span (+ "invalid number literal '" text "'"))
+    (LitNone)
+))
+
+(fn number-out-of-range ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (fail-at f span (+ "integer literal '" text "' is out of range"))
+    (LitNone)
+))
+
+(fn looks-numeric? ((param text string)) bool (
+    (let items (chars text))
+    (if (= (len items) 0) (return false) unit)
+    (let index 0)
+    (if (or (= (at items 0) "+") (= (at items 0) "-")) (set index 1) unit)
+    (if (>= index (len items)) (return false) unit)
+    (let ch (at items index))
+    (if (ascii-digit? ch) (return true) unit)
+    (and
+        (= ch ".")
+        (< (+ index 1) (len items))
+        (ascii-digit? (at items (+ index 1))))
+))
+
+(fn clean-digits ((param text string) (param radix int)) Digits (
+    (let cleaned (array string) (array))
+    (let previous-digit false)
+    (let items (chars text))
+    (let index 0)
+    (while (< index (len items))
+        (let ch (at items index))
+        (if (= ch "_")
+            (if previous-digit (set previous-digit false) (return (DigitsBad)))
+            (do
+                (let value (digit-value ch))
+                (if (and (>= value 0) (< value radix))
+                    (do
+                        (push cleaned ch)
+                        (set previous-digit true)
+                    )
+                    (return (DigitsBad)))
+            )
+        )
+        (set index (+ index 1))
+    )
+    (if previous-digit (DigitsOk (join cleaned "")) (DigitsBad))
+))
+
+; Accumulates already-validated digits in the negative range so that
+; -9223372036854775808 is representable, reporting overflow without ever
+; overflowing.
+(fn accumulate-int (
+    (param f Fail)
+    (param text string)
+    (param digits string)
+    (param radix int)
+    (param negative bool)
+    (param span Span)
+) AtomLit (
+    (let minimum -9223372036854775808)
+    (let value 0)
+    (let items (chars digits))
+    (let index 0)
+    (while (< index (len items))
+        (let digit (digit-value (at items index)))
+        (if (< value (/ (+ minimum digit) radix))
+            (return (number-out-of-range f text span))
+            unit)
+        (set value (- (* value radix) digit))
+        (set index (+ index 1))
+    )
+    (if negative
+        (LitInt value)
+        (if (= value minimum)
+            (number-out-of-range f text span)
+            (LitInt (- value))))
+))
+
+(fn parse-radix-integer (
+    (param f Fail)
+    (param text string)
+    (param digits string)
+    (param radix int)
+    (param negative bool)
+    (param span Span)
+) AtomLit (
+    (match (clean-digits digits radix)
+        (case DigitsOk (cleaned) (accumulate-int f text cleaned radix negative span))
+        (case DigitsBad () (invalid-number f text span))
+    )
+))
+
+(fn parse-decimal (
+    (param f Fail)
+    (param text string)
+    (param body string)
+    (param negative bool)
+    (param span Span)
+) AtomLit (
+    (let exponent-index (index-of-char body "e"))
+    (if (< exponent-index 0) (set exponent-index (index-of-char body "E")) unit)
+    (let has-exponent (>= exponent-index 0))
+    (let mantissa body)
+    (let exponent "")
+    (if has-exponent
+        (do
+            (set mantissa (take-chars body exponent-index))
+            (set exponent (drop-chars body (+ exponent-index 1)))
+        )
+        unit)
+    (let dot-index (index-of-char mantissa "."))
+    (let has-dot (>= dot-index 0))
+    (let integer-part mantissa)
+    (let fraction-part "")
+    (if has-dot
+        (do
+            (set integer-part (take-chars mantissa dot-index))
+            (set fraction-part (drop-chars mantissa (+ dot-index 1)))
+        )
+        unit)
+    (let integer-digits "0")
+    (if (and has-dot (= integer-part ""))
+        unit
+        (match (clean-digits integer-part 10)
+            (case DigitsOk (digits) (set integer-digits digits))
+            (case DigitsBad () (return (invalid-number f text span)))
+        ))
+    (let fraction-digits "")
+    (if (and has-dot (not (= fraction-part "")))
+        (match (clean-digits fraction-part 10)
+            (case DigitsOk (digits) (set fraction-digits digits))
+            (case DigitsBad () (return (invalid-number f text span)))
+        )
+        unit)
+    (let exponent-negative false)
+    (let exponent-digits "")
+    (if has-exponent
+        (do
+            (let exponent-body exponent)
+            (if (starts-with exponent "-")
+                (do
+                    (set exponent-negative true)
+                    (set exponent-body (drop-chars exponent 1))
+                )
+                (if (starts-with exponent "+")
+                    (set exponent-body (drop-chars exponent 1))
+                    unit))
+            (match (clean-digits exponent-body 10)
+                (case DigitsOk (digits) (set exponent-digits digits))
+                (case DigitsBad () (return (invalid-number f text span)))
+            )
+        )
+        unit)
+    (if (or has-dot has-exponent)
+        (do
+            (let parts (array string) (array))
+            (if negative (push parts "-") unit)
+            (push parts integer-digits)
+            (if has-dot
+                (do
+                    (push parts ".")
+                    (push parts (if (= fraction-digits "") "0" fraction-digits))
+                )
+                unit)
+            (if has-exponent
+                (do
+                    (push parts "e")
+                    (if exponent-negative (push parts "-") unit)
+                    (push parts exponent-digits)
+                )
+                unit)
+            (LitFloat (parse-float (join parts "")))
+        )
+        (accumulate-int f text integer-digits 10 negative span))
+))
+
+(fn parse-number ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (let negative false)
+    (let body text)
+    (if (starts-with text "-")
+        (do
+            (set negative true)
+            (set body (drop-chars text 1))
+        )
+        (if (starts-with text "+") (set body (drop-chars text 1)) unit))
+    (let prefixes (array "0x" "0X" "0o" "0O" "0b" "0B"))
+    (let radixes (array 16 16 8 8 2 2))
+    (let index 0)
+    (while (< index (len prefixes))
+        (if (starts-with body (at prefixes index))
+            (return
+                (parse-radix-integer f text (drop-chars body 2) (at radixes index) negative span))
+            unit)
+        (set index (+ index 1))
+    )
+    (parse-decimal f text body negative span)
+))
+
+(fn parse-literal-atom ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (match text
+        (case "unit" (return (LitUnit)))
+        (case "true" (return (LitBool true)))
+        (case "false" (return (LitBool false)))
+        (else unit)
+    )
+    (if (looks-numeric? text) (parse-number f text span) (LitNone))
+))
+
+; ---------------------------------------------------------------------------
+; Node helpers.
+; ---------------------------------------------------------------------------
+
+(fn list-node? ((param node Node)) bool (
+    (match (. node kind)
+        (case NodeList (items) true)
+        (else false)
+    )
+))
+
+(fn list-items ((param node Node)) (array Node) (
+    (match (. node kind)
+        (case NodeList (items) items)
+        (else (array))
+    )
+))
+
+; Text of an atom node, or "" (atoms are never empty).
+(fn atom-text ((param node Node)) string (
+    (match (. node kind)
+        (case NodeAtom (text) text)
+        (else "")
+    )
+))
+
+(fn atom-name ((param f Fail) (param node Node) (param what string)) string (
+    (match (. node kind)
+        (case NodeAtom (text) text)
+        (else
+            (fail-at f (. node span) (+ "expected " what))
+            "")
+    )
+))
+
+(fn validate-name ((param f Fail) (param name string) (param span Span) (param what string)) Unit (
+    (let items (chars name))
+    (if (= (len items) 0)
+        (return (fail-at f span (+ what " name cannot be empty")))
+        unit)
+    (let first (at items 0))
+    (if (not (or (ascii-letter? first) (= first "_")))
+        (return
+            (fail-at f span
+                (+ what " name '" name "' must start with an ASCII letter or underscore")))
+        unit)
+    (let index 0)
+    (while (< index (len items))
+        (let ch (at items index))
+        (if (not (or (ascii-letter? ch) (ascii-digit? ch) (contains (array "_" "-" "?" "!") ch)))
+            (return
+                (fail-at f span
+                    (+ what " name '" name "' contains an invalid character '" ch "'")))
+            unit)
+        (set index (+ index 1))
+    )
+    (if (contains (array "unit" "true" "false") name)
+        (return (fail-at f span (+ "'" name "' is a literal, not a valid " what " name")))
+        unit)
+    (if (reserved-name? name)
+        (fail-at f span (+ "'" name "' is reserved and cannot be used as a " what " name"))
+        unit)
+))
+
+(fn require-arity (
+    (param f Fail)
+    (param span Span)
+    (param items (array Node))
+    (param expected int)
+    (param form string)
+) bool (
+    (if (= (len items) expected)
+        true
+        (do
+            (fail-at f span
+                (+ form " expects " (str (- expected 1)) " argument(s), found "
+                    (str (- (len items) 1))))
+            false
+        ))
+))
+
+; ---------------------------------------------------------------------------
+; Building the surface AST (mirrors surface.rs).
+; ---------------------------------------------------------------------------
+
+(fn build-many ((param f Fail) (param nodes (array Node)) (param start int)) (array Expr) (
+    (let out (array Expr) (array))
+    (let index start)
+    (while (< index (len nodes))
+        (push out (build-expr f (at nodes index)))
+        (if (. f failed) (return out) unit)
+        (set index (+ index 1))
+    )
+    out
+))
+
+(fn build-program ((param f Fail) (param nodes (array Node))) Program (
+    (let program (Program (array) (array) (array)))
+    (let index 0)
+    (while (< index (len nodes))
+        (let node (at nodes index))
+        (let items (list-items node))
+        (if (not (list-node? node))
+            (do
+                (fail-at f (. node span)
+                    "top-level item must be a (fn ...), (struct ...) or (enum ...) form")
+                (return program)
+            )
+            unit)
+        (if (= (len items) 0)
+            (do
+                (fail-at f (. node span) "empty top-level form")
+                (return program)
+            )
+            unit)
+        (let head (atom-name f (at items 0) "a top-level form name"))
+        (if (. f failed) (return program) unit)
+        (match head
+            (case "fn" (push (. program fns) (build-fn f node items)))
+            (case "struct" (push (. program structs) (build-struct f node items)))
+            (case "enum" (push (. program enums) (build-enum f node items)))
+            (else
+                (fail-at f (. (at items 0) span) (+ "unknown top-level form '" head "'")))
+        )
+        (if (. f failed) (return program) unit)
+        (set index (+ index 1))
+    )
+    program
+))
+
+(fn build-fn ((param f Fail) (param node Node) (param items (array Node))) FnDef (
+    (let span (. node span))
+    (let result (FnDef "" (array) (placeholder-type span) (array) span))
+    (if (not (= (len items) 5))
+        (do
+            (fail-at f span "fn expects (fn name (params...) return-type (body...))")
+            (return result)
+        )
+        unit)
+    (let name (atom-name f (at items 1) "a function name"))
+    (if (. f failed) (return result) unit)
+    (validate-name f name (. (at items 1) span) "function")
+    (if (. f failed) (return result) unit)
+    (if (not (list-node? (at items 2)))
+        (do
+            (fail-at f (. (at items 2) span) "parameter list must be a list")
+            (return result)
+        )
+        unit)
+    (let param-nodes (list-items (at items 2)))
+    (let params (array Param) (array))
+    (let index 0)
+    (while (< index (len param-nodes))
+        (let param-node (at param-nodes index))
+        (if (not (list-node? param-node))
+            (do
+                (fail-at f (. param-node span) "each parameter must be (param name type)")
+                (return result)
+            )
+            unit)
+        (let parts (list-items param-node))
+        (if (not (= (len parts) 3))
+            (do
+                (fail-at f (. param-node span) "param expects exactly a name and a type")
+                (return result)
+            )
+            unit)
+        (if (not (= (atom-text (at parts 0)) "param"))
+            (do
+                (fail-at f (. (at parts 0) span) "each parameter must start with 'param'")
+                (return result)
+            )
+            unit)
+        (let param-name (atom-name f (at parts 1) "a parameter name"))
+        (if (. f failed) (return result) unit)
+        (validate-name f param-name (. (at parts 1) span) "parameter")
+        (if (. f failed) (return result) unit)
+        (let ty (build-type f (at parts 2)))
+        (if (. f failed) (return result) unit)
+        (push params (Param param-name ty (. param-node span)))
+        (set index (+ index 1))
+    )
+    (let ret (build-type f (at items 3)))
+    (if (. f failed) (return result) unit)
+    (if (not (list-node? (at items 4)))
+        (do
+            (fail-at f (. (at items 4) span) "function body must be a list of expressions")
+            (return result)
+        )
+        unit)
+    (let body (build-many f (list-items (at items 4)) 0))
+    (if (. f failed) (return result) unit)
+    (FnDef name params ret body span)
+))
+
+(fn build-struct ((param f Fail) (param node Node) (param items (array Node))) StructDef (
+    (let span (. node span))
+    (let result (StructDef "" (array) span))
+    (if (not (= (len items) 3))
+        (do
+            (fail-at f span "struct expects (struct Name ((field name type) ...))")
+            (return result)
+        )
+        unit)
+    (let name (atom-name f (at items 1) "a struct name"))
+    (if (. f failed) (return result) unit)
+    (validate-name f name (. (at items 1) span) "struct")
+    (if (. f failed) (return result) unit)
+    (if (not (list-node? (at items 2)))
+        (do
+            (fail-at f (. (at items 2) span) "struct field list must be a list")
+            (return result)
+        )
+        unit)
+    (let field-nodes (list-items (at items 2)))
+    (let fields (array FieldDef) (array))
+    (let index 0)
+    (while (< index (len field-nodes))
+        (let field-node (at field-nodes index))
+        (if (not (list-node? field-node))
+            (do
+                (fail-at f (. field-node span) "each field must be (field name type)")
+                (return result)
+            )
+            unit)
+        (let parts (list-items field-node))
+        (if (not (= (len parts) 3))
+            (do
+                (fail-at f (. field-node span) "field expects exactly a name and a type")
+                (return result)
+            )
+            unit)
+        (if (not (= (atom-text (at parts 0)) "field"))
+            (do
+                (fail-at f (. (at parts 0) span) "each struct field must start with 'field'")
+                (return result)
+            )
+            unit)
+        (let field-name (atom-name f (at parts 1) "a field name"))
+        (if (. f failed) (return result) unit)
+        (validate-name f field-name (. (at parts 1) span) "field")
+        (if (. f failed) (return result) unit)
+        (let ty (build-type f (at parts 2)))
+        (if (. f failed) (return result) unit)
+        (push fields (FieldDef field-name ty (. field-node span)))
+        (set index (+ index 1))
+    )
+    (StructDef name fields span)
+))
+
+(fn build-enum ((param f Fail) (param node Node) (param items (array Node))) EnumDef (
+    (let span (. node span))
+    (let result (EnumDef "" (array) span))
+    (if (not (= (len items) 3))
+        (do
+            (fail-at f span "enum expects (enum Name ((case Variant type...) ...))")
+            (return result)
+        )
+        unit)
+    (let name (atom-name f (at items 1) "an enum name"))
+    (if (. f failed) (return result) unit)
+    (validate-name f name (. (at items 1) span) "enum")
+    (if (. f failed) (return result) unit)
+    (if (not (list-node? (at items 2)))
+        (do
+            (fail-at f (. (at items 2) span) "enum variant list must be a list")
+            (return result)
+        )
+        unit)
+    (let variant-nodes (list-items (at items 2)))
+    (if (= (len variant-nodes) 0)
+        (do
+            (fail-at f (. (at items 2) span) "enum must declare at least one variant")
+            (return result)
+        )
+        unit)
+    (let variants (array VariantDef) (array))
+    (let names (array string) (array))
+    (let index 0)
+    (while (< index (len variant-nodes))
+        (let variant (at variant-nodes index))
+        (if (not (list-node? variant))
+            (do
+                (fail-at f (. variant span) "each variant must be (case Variant type...)")
+                (return result)
+            )
+            unit)
+        (let parts (list-items variant))
+        (if (< (len parts) 2)
+            (do
+                (fail-at f (. variant span)
+                    "case expects a variant name and optional payload types")
+                (return result)
+            )
+            unit)
+        (if (not (= (atom-text (at parts 0)) "case"))
+            (do
+                (fail-at f (. (at parts 0) span) "each enum variant must start with 'case'")
+                (return result)
+            )
+            unit)
+        (let variant-name (atom-name f (at parts 1) "a variant name"))
+        (if (. f failed) (return result) unit)
+        (validate-name f variant-name (. (at parts 1) span) "variant")
+        (if (. f failed) (return result) unit)
+        (if (contains names variant-name)
+            (do
+                (fail-at f (. (at parts 1) span)
+                    (+ "variant '" variant-name "' is declared more than once"))
+                (return result)
+            )
+            unit)
+        (let payload (array TypeX) (array))
+        (let part-index 2)
+        (while (< part-index (len parts))
+            (push payload (build-type f (at parts part-index)))
+            (if (. f failed) (return result) unit)
+            (set part-index (+ part-index 1))
+        )
+        (push names variant-name)
+        (push variants (VariantDef variant-name payload (. variant span)))
+        (set index (+ index 1))
+    )
+    (EnumDef name variants span)
+))
+
+(fn build-type ((param f Fail) (param node Node)) TypeX (
+    (let span (. node span))
+    (match (. node kind)
+        (case NodeAtom (name) (TName name span))
+        (case NodeStr (text)
+            (fail-at f span "a string is not a type")
+            (placeholder-type span)
+        )
+        (case NodeList (items)
+            (if (= (len items) 0)
+                (do
+                    (fail-at f span "type cannot be an empty list")
+                    (return (placeholder-type span))
+                )
+                unit)
+            (let head (atom-name f (at items 0) "a type constructor name"))
+            (if (. f failed) (return (placeholder-type span)) unit)
+            (if (not (= head "array"))
+                (do
+                    (fail-at f (. (at items 0) span)
+                        (+ "unknown type constructor '" head "'"))
+                    (return (placeholder-type span))
+                )
+                unit)
+            (if (not (= (len items) 2))
+                (do
+                    (fail-at f span "type (array T) takes exactly one element type")
+                    (return (placeholder-type span))
+                )
+                unit)
+            (let inner (build-type f (at items 1)))
+            (TArray inner span)
+        )
+    )
+))
+
+(fn build-expr ((param f Fail) (param node Node)) Expr (
+    (let span (. node span))
+    (match (. node kind)
+        (case NodeAtom (text)
+            (let kind
+                (match (parse-literal-atom f text span)
+                    (case LitNone () (EVar text))
+                    (case LitUnit () (EUnit))
+                    (case LitBool (value) (EBool value))
+                    (case LitInt (value) (EInt value))
+                    (case LitFloat (value) (EFloat value))
+                ))
+            (Expr kind span)
+        )
+        (case NodeStr (text) (Expr (EStr text) span))
+        (case NodeList (items)
+            (if (= (len items) 0) (return (Expr (EUnit) span)) unit)
+            (let head-span (. (at items 0) span))
+            (let head (atom-name f (at items 0) "an expression form"))
+            (if (. f failed) (return (placeholder-expr span)) unit)
+            (build-head f head head-span span items)
+        )
+    )
+))
+
+; Builds `(Expr kind span)` from sub-expressions unless an error occurred.
+(fn finish ((param f Fail) (param kind ExprKind) (param span Span)) Expr (
+    (if (. f failed) (placeholder-expr span) (Expr kind span))
+))
+
+(fn build-one ((param f Fail) (param items (array Node)) (param index int)) Expr (
+    (if (. f failed)
+        (placeholder-expr (. (at items 0) span))
+        (build-expr f (at items index)))
+))
+
+(fn build-head (
+    (param f Fail)
+    (param head string)
+    (param head-span Span)
+    (param span Span)
+    (param items (array Node))
+) Expr (
+    (match head
+        (case "let" (build-let f span items))
+        (case "set"
+            (if (not (require-arity f span items 3 "set")) (return (placeholder-expr span)) unit)
+            (let name (atom-name f (at items 1) "a variable name"))
+            (if (. f failed) (return (placeholder-expr span)) unit)
+            (validate-name f name (. (at items 1) span) "variable")
+            (let value (build-one f items 2))
+            (finish f (ESet name value) span)
+        )
+        (case "if"
+            (if (not (require-arity f span items 4 "if")) (return (placeholder-expr span)) unit)
+            (let cond (build-one f items 1))
+            (let then-branch (build-one f items 2))
+            (let else-branch (build-one f items 3))
+            (finish f (EIf cond then-branch else-branch) span)
+        )
+        (case "while"
+            (if (< (len items) 3)
+                (do
+                    (fail-at f span "while expects a condition and at least one body expression")
+                    (return (placeholder-expr span))
+                )
+                unit)
+            (let cond (build-one f items 1))
+            (if (. f failed) (return (placeholder-expr span)) unit)
+            (let body (build-many f items 2))
+            (finish f (EWhile cond body) span)
+        )
+        (case "do" (finish f (EDo (build-many f items 1)) span))
+        (case "and" (build-and-or f span items true))
+        (case "or" (build-and-or f span items false))
+        (case "not"
+            (if (not (require-arity f span items 2 "not")) (return (placeholder-expr span)) unit)
+            (finish f (ENot (build-one f items 1)) span)
+        )
+        (case "." (build-field f span items false))
+        (case "set-field" (build-field f span items true))
+        (case "array" (finish f (EArray (build-many f items 1)) span))
+        (case "at"
+            (if (not (require-arity f span items 3 "at")) (return (placeholder-expr span)) unit)
+            (let target (build-one f items 1))
+            (let index (build-one f items 2))
+            (finish f (EAt target index) span)
+        )
+        (case "set-at"
+            (if (not (require-arity f span items 4 "set-at")) (return (placeholder-expr span)) unit)
+            (let target (build-one f items 1))
+            (let index (build-one f items 2))
+            (let value (build-one f items 3))
+            (finish f (ESetAt target index value) span)
+        )
+        (case "push"
+            (if (not (require-arity f span items 3 "push")) (return (placeholder-expr span)) unit)
+            (let target (build-one f items 1))
+            (let value (build-one f items 2))
+            (finish f (EPush target value) span)
+        )
+        (case "len"
+            (if (not (require-arity f span items 2 "len")) (return (placeholder-expr span)) unit)
+            (finish f (ELen (build-one f items 1)) span)
+        )
+        (case "str"
+            (if (not (require-arity f span items 2 "str")) (return (placeholder-expr span)) unit)
+            (finish f (EToStr (build-one f items 1)) span)
+        )
+        (case "print" (build-print f span items head false false))
+        (case "println" (build-print f span items head true false))
+        (case "eprint" (build-print f span items head false true))
+        (case "eprintln" (build-print f span items head true true))
+        (case "match" (build-match f span items))
+        (case "return"
+            (if (> (len items) 2)
+                (do
+                    (fail-at f span "return expects (return) or (return expression)")
+                    (return (placeholder-expr span))
+                )
+                unit)
+            (if (= (len items) 2)
+                (finish f (EReturn (SomeExpr (build-one f items 1))) span)
+                (Expr (EReturn (NoExpr)) span))
+        )
+        (case "fn" (top-level-only f head-span "fn forms are only allowed at top level"))
+        (case "struct" (top-level-only f head-span "struct forms are only allowed at top level"))
+        (case "enum" (top-level-only f head-span "enum forms are only allowed at top level"))
+        (case "case" (top-level-only f head-span "case is only valid inside a match"))
+        (case "else" (top-level-only f head-span "else is only valid inside a match"))
+        (case "param" (top-level-only f head-span "param is only valid inside a parameter list"))
+        (case "field"
+            (top-level-only f head-span "field is only valid inside a struct field list"))
+        (else
+            (let op (binary-op head))
+            (if (not (= op "")) (return (finish f (EBinary op (build-many f items 1)) span)) unit)
+            (if (>= (builtin-arity head) 0) (return (build-builtin f span items head)) unit)
+            (match (parse-literal-atom f head head-span)
+                (case LitNone () unit)
+                (else
+                    (fail-at f head-span (+ "literal '" head "' cannot be called")))
+            )
+            (if (. f failed) (return (placeholder-expr span)) unit)
+            (finish f (ECall head (build-many f items 1)) span)
+        )
+    )
+))
+
+(fn top-level-only ((param f Fail) (param span Span) (param message string)) Expr (
+    (fail-at f span message)
+    (placeholder-expr span)
+))
+
+(fn build-let ((param f Fail) (param span Span) (param items (array Node))) Expr (
+    (if (not (or (= (len items) 3) (= (len items) 4)))
+        (do
+            (fail-at f span "let expects (let name value) or (let name type value)")
+            (return (placeholder-expr span))
+        )
+        unit)
+    (let name (atom-name f (at items 1) "a variable name"))
+    (if (. f failed) (return (placeholder-expr span)) unit)
+    (validate-name f name (. (at items 1) span) "variable")
+    (if (. f failed) (return (placeholder-expr span)) unit)
+    (let ann (NoTypeX))
+    (let value-index 2)
+    (if (= (len items) 4)
+        (do
+            (set ann (SomeTypeX (build-type f (at items 2))))
+            (set value-index 3)
+        )
+        unit)
+    (if (. f failed) (return (placeholder-expr span)) unit)
+    (let value (build-expr f (at items value-index)))
+    (finish f (ELet name ann value) span)
+))
+
+(fn build-and-or ((param f Fail) (param span Span) (param items (array Node)) (param is-and bool)) Expr (
+    (if (< (len items) 3)
+        (do
+            (fail-at f span (+ (if is-and "and" "or") " expects at least 2 operands"))
+            (return (placeholder-expr span))
+        )
+        unit)
+    (let operands (build-many f items 1))
+    (finish f (if is-and (EAnd operands) (EOr operands)) span)
+))
+
+(fn build-field ((param f Fail) (param span Span) (param items (array Node)) (param setter bool)) Expr (
+    (if (not (require-arity f span items (if setter 4 3) (if setter "set-field" ".")))
+        (return (placeholder-expr span))
+        unit)
+    (let object (build-expr f (at items 1)))
+    (if (. f failed) (return (placeholder-expr span)) unit)
+    (let field-name (atom-name f (at items 2) "a field name"))
+    (if (. f failed) (return (placeholder-expr span)) unit)
+    (validate-name f field-name (. (at items 2) span) "field")
+    (if setter
+        (do
+            (let value (build-one f items 3))
+            (finish f (ESetField object field-name value) span)
+        )
+        (finish f (EField object field-name) span))
+))
+
+(fn build-print (
+    (param f Fail)
+    (param span Span)
+    (param items (array Node))
+    (param name string)
+    (param newline bool)
+    (param stderr bool)
+) Expr (
+    (if (< (len items) 2)
+        (do
+            (fail-at f span (+ name " expects a format string"))
+            (return (placeholder-expr span))
+        )
+        unit)
+    (let template (build-expr f (at items 1)))
+    (if (. f failed) (return (placeholder-expr span)) unit)
+    (let args (build-many f items 2))
+    (finish f (EPrint newline stderr template args) span)
+))
+
+(fn build-builtin ((param f Fail) (param span Span) (param items (array Node)) (param name string)) Expr (
+    (let given (- (len items) 1))
+    (let expected (builtin-arity name))
+    (if (builtin-variadic? name)
+        (if (< given expected)
+            (do
+                (fail-at f span
+                    (+ name " expects at least " (str expected) " argument(s), found " (str given)))
+                (return (placeholder-expr span))
+            )
+            unit)
+        (if (not (= given expected))
+            (do
+                (fail-at f span
+                    (+ name " expects " (str expected) " argument(s), found " (str given)))
+                (return (placeholder-expr span))
+            )
+            unit))
+    (finish f (EBuiltin name (build-many f items 1)) span)
+))
+
+(fn build-pattern ((param f Fail) (param node Node)) Pattern (
+    (match (. node kind)
+        (case NodeStr (text) (PLiteral (LStr text)))
+        (case NodeAtom (text)
+            (match (parse-literal-atom f text (. node span))
+                (case LitNone () (PVariant text))
+                (case LitUnit () (PLiteral (LUnit)))
+                (case LitBool (value) (PLiteral (LBool value)))
+                (case LitInt (value) (PLiteral (LInt value)))
+                (case LitFloat (value) (PLiteral (LFloat value)))
+            )
+        )
+        (case NodeList (items)
+            (fail-at f (. node span) "match case target must be a variant name or literal")
+            (PLiteral (LUnit))
+        )
+    )
+))
+
+(fn build-match ((param f Fail) (param span Span) (param items (array Node))) Expr (
+    (if (< (len items) 3)
+        (do
+            (fail-at f span
+                "match expects a scrutinee and at least one (case ...) or (else ...) arm")
+            (return (placeholder-expr span))
+        )
+        unit)
+    (let scrutinee (build-expr f (at items 1)))
+    (if (. f failed) (return (placeholder-expr span)) unit)
+    (let arms (array MatchArm) (array))
+    (let else-branch (NoBody))
+    (let has-else false)
+    (let index 2)
+    (while (< index (len items))
+        (let arm (at items index))
+        (if (not (list-node? arm))
+            (do
+                (fail-at f (. arm span) "match arm must be a list")
+                (return (placeholder-expr span))
+            )
+            unit)
+        (let parts (list-items arm))
+        (if (= (len parts) 0)
+            (do
+                (fail-at f (. arm span) "match arm cannot be empty")
+                (return (placeholder-expr span))
+            )
+            unit)
+        (let arm-head (atom-name f (at parts 0) "a match arm name"))
+        (if (. f failed) (return (placeholder-expr span)) unit)
+        (match arm-head
+            (case "case"
+                (if has-else
+                    (do
+                        (fail-at f (. arm span) "case arms must precede the else arm")
+                        (return (placeholder-expr span))
+                    )
+                    unit)
+                (if (< (len parts) 2)
+                    (do
+                        (fail-at f (. arm span)
+                            "case expects a variant or literal followed by a body")
+                        (return (placeholder-expr span))
+                    )
+                    unit)
+                (let pattern (build-pattern f (at parts 1)))
+                (if (. f failed) (return (placeholder-expr span)) unit)
+                (match pattern
+                    (case PLiteral (literal)
+                        (let body (build-many f parts 2))
+                        (push arms (MatchArm pattern (array) body (. arm span)))
+                    )
+                    (case PVariant (name)
+                        (if (< (len parts) 3)
+                            (do
+                                (fail-at f (. arm span)
+                                    "variant case expects (case Variant (binding...) body-expression...)")
+                                (return (placeholder-expr span))
+                            )
+                            unit)
+                        (if (not (list-node? (at parts 2)))
+                            (do
+                                (fail-at f (. (at parts 2) span) "case bindings must be a list")
+                                (return (placeholder-expr span))
+                            )
+                            unit)
+                        (let binding-nodes (list-items (at parts 2)))
+                        (let bindings (array string) (array))
+                        (let binding-index 0)
+                        (while (< binding-index (len binding-nodes))
+                            (let binding (at binding-nodes binding-index))
+                            (let binding-name (atom-name f binding "a binding name"))
+                            (if (. f failed) (return (placeholder-expr span)) unit)
+                            (validate-name f binding-name (. binding span) "binding")
+                            (if (. f failed) (return (placeholder-expr span)) unit)
+                            (if (contains bindings binding-name)
+                                (do
+                                    (fail-at f (. binding span)
+                                        (+ "duplicate binding '" binding-name "' in case"))
+                                    (return (placeholder-expr span))
+                                )
+                                unit)
+                            (push bindings binding-name)
+                            (set binding-index (+ binding-index 1))
+                        )
+                        (let body (build-many f parts 3))
+                        (push arms (MatchArm pattern bindings body (. arm span)))
+                    )
+                )
+            )
+            (case "else"
+                (if has-else
+                    (do
+                        (fail-at f (. arm span) "match can only have one else arm")
+                        (return (placeholder-expr span))
+                    )
+                    unit)
+                (set has-else true)
+                (set else-branch (SomeBody (build-many f parts 1)))
+            )
+            (else
+                (fail-at f (. (at parts 0) span) "match arm must start with 'case' or 'else'"))
+        )
+        (if (. f failed) (return (placeholder-expr span)) unit)
+        (set index (+ index 1))
+    )
+    (Expr (EMatch scrutinee arms else-branch) span)
+))
+
+; ---------------------------------------------------------------------------
+; Type checking (mirrors src/typeck.rs).
+; ---------------------------------------------------------------------------
+
+(enum Ty (
+    (case TyInt)
+    (case TyFloat)
+    (case TyBool)
+    (case TyString)
+    (case TyUnit)
+    (case TyNever)
+    (case TyArray Ty)
+    (case TyStruct string)
+    (case TyEnum string)
+))
+
+; The expected type passed down while checking (Rust's `Option<&Ty>`).
+(enum Want (
+    (case WantAny)
+    (case WantTy Ty)
+))
+
+(enum Lookup (
+    (case Found Ty)
+    (case Missing)
+))
+
+(fn show-ty ((param ty Ty)) string (
+    (match ty
+        (case TyInt () "int")
+        (case TyFloat () "float")
+        (case TyBool () "bool")
+        (case TyString () "string")
+        (case TyUnit () "Unit")
+        (case TyNever () "!")
+        (case TyArray (inner) (+ "(array " (show-ty inner) ")"))
+        (case TyStruct (name) name)
+        (case TyEnum (name) name)
+    )
+))
+
+(fn primitive-type-name? ((param name string)) bool (
+    (contains
+        (array "int" "Int" "float" "Float" "bool" "Bool" "string" "String" "unit" "Unit")
+        name)
+))
+
+; Only valid when `primitive-type-name?` holds.
+(fn primitive-ty ((param name string)) Ty (
+    (match (lower name)
+        (case "int" (TyInt))
+        (case "float" (TyFloat))
+        (case "bool" (TyBool))
+        (case "string" (TyString))
+        (else (TyUnit))
+    )
+))
+
+(fn numeric-ty? ((param ty Ty)) bool (
+    (or (= ty (TyInt)) (= ty (TyFloat)))
+))
+
+(fn never? ((param ty Ty)) bool (
+    (= ty (TyNever))
+))
+
+(struct FnSig (
+    (field name string)
+    (field params (array Ty))
+    (field ret Ty)
+    (field span Span)
+))
+
+(struct StructInfo (
+    (field name string)
+    (field field-names (array string))
+    (field field-tys (array Ty))
+))
+
+(struct EnumInfo (
+    (field name string)
+    (field variant-names (array string))
+    (field payloads (array (array Ty)))
+))
+
+(struct Ctor (
+    (field name string)
+    (field enum-name string)
+    (field payload (array Ty))
+))
+
+(struct Scope (
+    (field names (array string))
+    (field tys (array Ty))
+))
+
+(struct Checker (
+    (field f Fail)
+    (field fns (array FnSig))
+    (field structs (array StructInfo))
+    (field enums (array EnumInfo))
+    (field ctors (array Ctor))
+    (field struct-names (array string))
+    (field enum-names (array string))
+    (field scopes (array Scope))
+    (field ret Ty)
+))
+
+; Result type accumulated across match arms (Rust's `Option<Ty>`).
+(struct ArmResult (
+    (field known bool)
+    (field ty Ty)
+))
+
+(fn bad? ((param cx Checker)) bool (
+    (. (. cx f) failed)
+))
+
+(fn type-error ((param cx Checker) (param span Span) (param message string)) Ty (
+    (fail-at (. cx f) span message)
+    (TyNever)
+))
+
+(fn find-fn ((param cx Checker) (param name string)) int (
+    (let index 0)
+    (while (< index (len (. cx fns)))
+        (if (= (. (at (. cx fns) index) name) name) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn find-struct ((param cx Checker) (param name string)) int (
+    (let index 0)
+    (while (< index (len (. cx structs)))
+        (if (= (. (at (. cx structs) index) name) name) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn find-enum ((param cx Checker) (param name string)) int (
+    (let index 0)
+    (while (< index (len (. cx enums)))
+        (if (= (. (at (. cx enums) index) name) name) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn find-ctor ((param cx Checker) (param name string)) int (
+    (let index 0)
+    (while (< index (len (. cx ctors)))
+        (if (= (. (at (. cx ctors) index) name) name) (return index) unit)
+        (set index (+ index 1))
+    )
+    -1
+))
+
+(fn resolve-type ((param cx Checker) (param ty TypeX)) Ty (
+    (match ty
+        (case TArray (inner span) (TyArray (resolve-type cx inner)))
+        (case TName (name span)
+            (if (= name "array")
+                (return (type-error cx span "type (array T) takes exactly one element type"))
+                unit)
+            (if (primitive-type-name? name) (return (primitive-ty name)) unit)
+            (if (contains (. cx struct-names) name) (return (TyStruct name)) unit)
+            (if (contains (. cx enum-names) name) (return (TyEnum name)) unit)
+            (type-error cx span (+ "unknown type '" name "'"))
+        )
+    )
+))
+
+; --- scopes ---------------------------------------------------------------
+
+(fn push-scope ((param cx Checker)) Unit (
+    (push (. cx scopes) (Scope (array) (array)))
+))
+
+(fn pop-scope ((param cx Checker)) Unit (
+    (remove (. cx scopes) (- (len (. cx scopes)) 1))
+))
+
+(fn declare ((param cx Checker) (param name string) (param ty Ty)) Unit (
+    (let scope (at (. cx scopes) (- (len (. cx scopes)) 1)))
+    (push (. scope names) name)
+    (push (. scope tys) ty)
+))
+
+(fn lookup ((param cx Checker) (param name string)) Lookup (
+    (let scope-index (- (len (. cx scopes)) 1))
+    (while (>= scope-index 0)
+        (let scope (at (. cx scopes) scope-index))
+        (let index (- (len (. scope names)) 1))
+        (while (>= index 0)
+            (if (= (at (. scope names) index) name)
+                (return (Found (at (. scope tys) index)))
+                unit)
+            (set index (- index 1))
+        )
+        (set scope-index (- scope-index 1))
+    )
+    (Missing)
+))
+
+(fn require ((param cx Checker) (param actual Ty) (param want Want) (param span Span)) Ty (
+    (match want
+        (case WantTy (expected)
+            (if (and (not (= actual expected)) (not (never? actual)))
+                (type-error cx span
+                    (+ "type mismatch: expected " (show-ty expected) ", found " (show-ty actual)))
+                actual)
+        )
+        (case WantAny () actual)
+    )
+))
+
+; --- program --------------------------------------------------------------
+
+(fn struct-ref-names ((param ty TypeX) (param names (array string)) (param out (array string))) Unit (
+    (match ty
+        (case TArray (inner span) (struct-ref-names inner names out))
+        (case TName (name span) (if (contains names name) (push out name) unit))
+    )
+))
+
+(fn has-cycle (
+    (param name string)
+    (param names (array string))
+    (param edges (array (array string)))
+    (param state (array int))
+) bool (
+    (let index (index-of names name))
+    (if (= (at state index) 1) (return true) unit)
+    (if (= (at state index) 2) (return false) unit)
+    (set-at state index 1)
+    (let targets (at edges index))
+    (let target-index 0)
+    (while (< target-index (len targets))
+        (if (has-cycle (at targets target-index) names edges state) (return true) unit)
+        (set target-index (+ target-index 1))
+    )
+    (set-at state index 2)
+    false
+))
+
+(fn check-struct-recursion ((param cx Checker) (param program Program)) Unit (
+    (let names (array string) (array))
+    (let edges (array (array string)) (array))
+    (let state (array int) (array))
+    (let index 0)
+    (while (< index (len (. program structs)))
+        (let structure (at (. program structs) index))
+        (let refs (array string) (array))
+        (let field-index 0)
+        (while (< field-index (len (. structure fields)))
+            (struct-ref-names
+                (. (at (. structure fields) field-index) ty)
+                (. cx struct-names)
+                refs)
+            (set field-index (+ field-index 1))
+        )
+        (push names (. structure name))
+        (push edges refs)
+        (push state 0)
+        (set index (+ index 1))
+    )
+    (set index 0)
+    (while (< index (len (. program structs)))
+        (let structure (at (. program structs) index))
+        (if (has-cycle (. structure name) names edges state)
+            (return
+                (fail-at (. cx f) (. structure span)
+                    (+ "struct '" (. structure name)
+                        "' is recursively defined; recursive struct types are not supported")))
+            unit)
+        (set index (+ index 1))
+    )
+))
+
+(fn collect-definitions ((param cx Checker) (param program Program)) Unit (
+    (let f (. cx f))
+    (let fn-names (array string) (array))
+    (let index 0)
+    (while (< index (len (. program fns)))
+        (let function (at (. program fns) index))
+        (if (contains fn-names (. function name))
+            (return
+                (fail-at f (. function span)
+                    (+ "function '" (. function name) "' is defined more than once")))
+            unit)
+        (push fn-names (. function name))
+        (set index (+ index 1))
+    )
+
+    (set index 0)
+    (while (< index (len (. program structs)))
+        (let structure (at (. program structs) index))
+        (let name (. structure name))
+        (let span (. structure span))
+        (if (primitive-type-name? name)
+            (return
+                (fail-at f span
+                    (+ "struct name '" name "' conflicts with the built-in type '" name "'")))
+            unit)
+        (if (contains (. cx struct-names) name)
+            (return (fail-at f span (+ "struct '" name "' is defined more than once")))
+            unit)
+        (push (. cx struct-names) name)
+        (if (contains fn-names name)
+            (return
+                (fail-at f span (+ "name '" name "' is defined as both a function and a struct")))
+            unit)
+        (set index (+ index 1))
+    )
+
+    (set index 0)
+    (while (< index (len (. program enums)))
+        (let enumeration (at (. program enums) index))
+        (let name (. enumeration name))
+        (let span (. enumeration span))
+        (if (primitive-type-name? name)
+            (return
+                (fail-at f span
+                    (+ "enum name '" name "' conflicts with the built-in type '" name "'")))
+            unit)
+        (if (contains (. cx enum-names) name)
+            (return (fail-at f span (+ "enum '" name "' is defined more than once")))
+            unit)
+        (push (. cx enum-names) name)
+        (if (contains fn-names name)
+            (return
+                (fail-at f span (+ "name '" name "' is defined as both a function and an enum")))
+            unit)
+        (if (contains (. cx struct-names) name)
+            (return
+                (fail-at f span (+ "name '" name "' is defined as both a struct and an enum")))
+            unit)
+        (set index (+ index 1))
+    )
+
+    (set index 0)
+    (while (< index (len (. program fns)))
+        (let function (at (. program fns) index))
+        (let name (. function name))
+        (if (contains (. cx struct-names) name)
+            (return
+                (fail-at f (. function span)
+                    (+ "name '" name "' is defined as both a function and a struct")))
+            unit)
+        (if (contains (. cx enum-names) name)
+            (return
+                (fail-at f (. function span)
+                    (+ "name '" name "' is defined as both a function and an enum")))
+            unit)
+        (set index (+ index 1))
+    )
+
+    (set index 0)
+    (while (< index (len (. program structs)))
+        (let structure (at (. program structs) index))
+        (let info (StructInfo (. structure name) (array) (array)))
+        (let field-index 0)
+        (while (< field-index (len (. structure fields)))
+            (let field-def (at (. structure fields) field-index))
+            (if (contains (. info field-names) (. field-def name))
+                (return
+                    (fail-at f (. field-def span)
+                        (+ "struct '" (. structure name) "' has duplicate field '"
+                            (. field-def name) "'")))
+                unit)
+            (let ty (resolve-type cx (. field-def ty)))
+            (if (bad? cx) (return) unit)
+            (push (. info field-names) (. field-def name))
+            (push (. info field-tys) ty)
+            (set field-index (+ field-index 1))
+        )
+        (push (. cx structs) info)
+        (set index (+ index 1))
+    )
+
+    (check-struct-recursion cx program)
+    (if (bad? cx) (return) unit)
+
+    (set index 0)
+    (while (< index (len (. program enums)))
+        (let enumeration (at (. program enums) index))
+        (let info (EnumInfo (. enumeration name) (array) (array)))
+        (let variant-index 0)
+        (while (< variant-index (len (. enumeration variants)))
+            (let variant (at (. enumeration variants) variant-index))
+            (let name (. variant name))
+            (if (contains (. info variant-names) name)
+                (return
+                    (fail-at f (. variant span)
+                        (+ "enum '" (. enumeration name) "' has duplicate variant '" name "'")))
+                unit)
+            (if (or
+                    (contains fn-names name)
+                    (contains (. cx struct-names) name)
+                    (contains (. cx enum-names) name))
+                (return
+                    (fail-at f (. variant span)
+                        (+ "variant '" name "' conflicts with an existing definition name")))
+                unit)
+            (let payload (array Ty) (array))
+            (let payload-index 0)
+            (while (< payload-index (len (. variant payload)))
+                (push payload (resolve-type cx (at (. variant payload) payload-index)))
+                (if (bad? cx) (return) unit)
+                (set payload-index (+ payload-index 1))
+            )
+            (if (>= (find-ctor cx name) 0)
+                (return
+                    (fail-at f (. variant span)
+                        (+ "variant '" name "' is defined more than once across enums")))
+                unit)
+            (push (. cx ctors) (Ctor name (. enumeration name) payload))
+            (push (. info variant-names) name)
+            (push (. info payloads) payload)
+            (set variant-index (+ variant-index 1))
+        )
+        (push (. cx enums) info)
+        (set index (+ index 1))
+    )
+
+    (set index 0)
+    (while (< index (len (. program fns)))
+        (let function (at (. program fns) index))
+        (let param-names (array string) (array))
+        (let params (array Ty) (array))
+        (let param-index 0)
+        (while (< param-index (len (. function params)))
+            (let param-def (at (. function params) param-index))
+            (if (contains param-names (. param-def name))
+                (return
+                    (fail-at f (. param-def span)
+                        (+ "duplicate parameter '" (. param-def name) "'")))
+                unit)
+            (push param-names (. param-def name))
+            (push params (resolve-type cx (. param-def ty)))
+            (if (bad? cx) (return) unit)
+            (set param-index (+ param-index 1))
+        )
+        (let ret (resolve-type cx (. function ret)))
+        (if (bad? cx) (return) unit)
+        (push (. cx fns) (FnSig (. function name) params ret (. function span)))
+        (set index (+ index 1))
+    )
+
+    (let main-index (find-fn cx "main"))
+    (if (< main-index 0)
+        (return (fail-anywhere f "missing entry function 'main'"))
+        unit)
+    (let main (at (. cx fns) main-index))
+    (let params-ok
+        (or
+            (= (len (. main params)) 0)
+            (and
+                (= (len (. main params)) 1)
+                (= (at (. main params) 0) (TyArray (TyString))))))
+    (if (or (not params-ok) (not (= (. main ret) (TyUnit))))
+        (fail-at f (. main span)
+            "entry function 'main' must take no parameters or a single (array string) parameter, and return Unit")
+        unit)
+))
+
+(fn check-program ((param f Fail) (param program Program)) Unit (
+    (let cx (Checker f (array) (array) (array) (array) (array) (array) (array) (TyUnit)))
+    (collect-definitions cx program)
+    (if (bad? cx) (return) unit)
+    (let index 0)
+    (while (< index (len (. program fns)))
+        (check-function cx (at (. program fns) index))
+        (if (bad? cx) (return) unit)
+        (set index (+ index 1))
+    )
+))
+
+(fn check-function ((param cx Checker) (param function FnDef)) Unit (
+    (let signature (at (. cx fns) (find-fn cx (. function name))))
+    (push-scope cx)
+    (let index 0)
+    (while (< index (len (. function params)))
+        (declare cx (. (at (. function params) index) name) (at (. signature params) index))
+        (set index (+ index 1))
+    )
+    (set-field cx ret (. signature ret))
+    (if (= (. signature ret) (TyUnit))
+        (do
+            (set index 0)
+            (while (< index (len (. function body)))
+                (check-expr cx (at (. function body) index) (WantAny))
+                (if (bad? cx) (return) unit)
+                (set index (+ index 1))
+            )
+        )
+        (do
+            (if (= (len (. function body)) 0)
+                (return
+                    (fail-at (. cx f) (. function span)
+                        (+ "function '" (. function name) "' must return a value of type "
+                            (show-ty (. signature ret)))))
+                unit)
+            (check-sequence cx (. function body) (WantTy (. signature ret)) (. function span))
+            unit
+        ))
+    (pop-scope cx)
+))
+
+(fn check-sequence ((param cx Checker) (param body (array Expr)) (param want Want) (param span Span)) Ty (
+    (if (= (len body) 0) (return (require cx (TyUnit) want span)) unit)
+    (let index 0)
+    (while (< index (- (len body) 1))
+        (check-expr cx (at body index) (WantAny))
+        (if (bad? cx) (return (TyNever)) unit)
+        (set index (+ index 1))
+    )
+    (check-expr cx (at body (- (len body) 1)) want)
+))
+
+(fn check-args (
+    (param cx Checker)
+    (param args (array Expr))
+    (param tys (array Ty))
+) Unit (
+    (let index 0)
+    (while (< index (len args))
+        (check-expr cx (at args index) (WantTy (at tys index)))
+        (if (bad? cx) (return) unit)
+        (set index (+ index 1))
+    )
+))
+
+(fn check-call ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let fn-index (find-fn cx name))
+    (if (>= fn-index 0)
+        (do
+            (let signature (at (. cx fns) fn-index))
+            (if (not (= (len args) (len (. signature params))))
+                (return
+                    (type-error cx span
+                        (+ "function '" name "' expects " (str (len (. signature params)))
+                            " argument(s), found " (str (len args)))))
+                unit)
+            (check-args cx args (. signature params))
+            (return (. signature ret))
+        )
+        unit)
+    (let struct-index (find-struct cx name))
+    (if (>= struct-index 0)
+        (do
+            (let info (at (. cx structs) struct-index))
+            (if (not (= (len args) (len (. info field-tys))))
+                (return
+                    (type-error cx span
+                        (+ "struct '" name "' expects " (str (len (. info field-tys)))
+                            " field value(s), found " (str (len args)))))
+                unit)
+            (check-args cx args (. info field-tys))
+            (return (TyStruct name))
+        )
+        unit)
+    (let ctor-index (find-ctor cx name))
+    (if (>= ctor-index 0)
+        (do
+            (let ctor (at (. cx ctors) ctor-index))
+            (if (not (= (len args) (len (. ctor payload))))
+                (return
+                    (type-error cx span
+                        (+ "variant '" name "' expects " (str (len (. ctor payload)))
+                            " payload value(s), found " (str (len args)))))
+                unit)
+            (check-args cx args (. ctor payload))
+            (return (TyEnum (. ctor enum-name)))
+        )
+        unit)
+    (type-error cx span (+ "undefined function, struct or enum variant '" name "'"))
+))
+
+; Type of `field` on struct `type-name`, reporting a missing field.
+(fn field-type ((param cx Checker) (param type-name string) (param field-name string) (param span Span)) Ty (
+    (let struct-index (find-struct cx type-name))
+    (if (< struct-index 0)
+        (return (type-error cx span (+ "unknown struct '" type-name "'")))
+        unit)
+    (let info (at (. cx structs) struct-index))
+    (let index (index-of (. info field-names) field-name))
+    (if (< index 0)
+        (type-error cx span (+ "struct '" type-name "' has no field '" field-name "'"))
+        (at (. info field-tys) index))
+))
+
+(fn field-access-error ((param cx Checker) (param field-name string) (param ty Ty) (param span Span)) Ty (
+    (type-error cx span
+        (+ "cannot access field '" field-name "' on a value of type " (show-ty ty)))
+))
+
+(fn element-type ((param ty Ty)) Ty (
+    (match ty
+        (case TyArray (inner) inner)
+        (else (TyNever))
+    )
+))
+
+(fn array-ty? ((param ty Ty)) bool (
+    (match ty
+        (case TyArray (inner) true)
+        (else false)
+    )
+))
+
+(fn check-expr ((param cx Checker) (param expr Expr) (param want Want)) Ty (
+    (let span (. expr span))
+    (let ty
+        (match (. expr kind)
+            (case EUnit () (TyUnit))
+            (case EInt (value) (TyInt))
+            (case EFloat (value) (TyFloat))
+            (case EBool (value) (TyBool))
+            (case EStr (value) (TyString))
+            (case EVar (name)
+                (match (lookup cx name)
+                    (case Found (ty) ty)
+                    (case Missing () (type-error cx span (+ "undefined variable '" name "'")))
+                )
+            )
+            (case ELet (name ann value)
+                (let declared (WantAny))
+                (match ann
+                    (case SomeTypeX (ann-ty)
+                        (set declared (WantTy (resolve-type cx ann-ty)))
+                        (if (bad? cx) (return (TyNever)) unit)
+                    )
+                    (case NoTypeX () unit)
+                )
+                (let value-ty (check-expr cx value declared))
+                (if (bad? cx) (return (TyNever)) unit)
+                (let bound
+                    (match declared
+                        (case WantTy (declared-ty) declared-ty)
+                        (case WantAny () value-ty)
+                    ))
+                (declare cx name bound)
+                bound
+            )
+            (case ESet (name value)
+                (match (lookup cx name)
+                    (case Found (target)
+                        (check-expr cx value (WantTy target))
+                        (TyUnit)
+                    )
+                    (case Missing () (type-error cx span (+ "undefined variable '" name "'")))
+                )
+            )
+            (case EIf (cond then-branch else-branch)
+                (check-expr cx cond (WantTy (TyBool)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (push-scope cx)
+                (let then-ty (check-expr cx then-branch want))
+                (if (bad? cx) (return (TyNever)) unit)
+                (pop-scope cx)
+                (push-scope cx)
+                (let else-ty (check-expr cx else-branch want))
+                (if (bad? cx) (return (TyNever)) unit)
+                (pop-scope cx)
+                (match want
+                    (case WantTy (expected) expected)
+                    (case WantAny ()
+                        (if (never? then-ty)
+                            else-ty
+                            (if (or (never? else-ty) (= then-ty else-ty))
+                                then-ty
+                                (type-error cx (. else-branch span)
+                                    (+ "if branches have different types: " (show-ty then-ty)
+                                        " and " (show-ty else-ty)))))
+                    )
+                )
+            )
+            (case EWhile (cond body)
+                (check-expr cx cond (WantTy (TyBool)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (push-scope cx)
+                (let index 0)
+                (while (< index (len body))
+                    (check-expr cx (at body index) (WantAny))
+                    (if (bad? cx) (return (TyNever)) unit)
+                    (set index (+ index 1))
+                )
+                (pop-scope cx)
+                (TyUnit)
+            )
+            (case EDo (body)
+                (push-scope cx)
+                (let body-ty (check-sequence cx body want span))
+                (pop-scope cx)
+                body-ty
+            )
+            (case ECall (name args) (check-call cx name args span))
+            (case EField (object field-name)
+                (let object-ty (check-expr cx object (WantAny)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (match object-ty
+                    (case TyStruct (type-name) (field-type cx type-name field-name span))
+                    (else (field-access-error cx field-name object-ty span))
+                )
+            )
+            (case ESetField (object field-name value)
+                (let object-ty (check-expr cx object (WantAny)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (match object-ty
+                    (case TyStruct (type-name)
+                        (let struct-index (find-struct cx type-name))
+                        (let field-index
+                            (if (< struct-index 0)
+                                -1
+                                (index-of (. (at (. cx structs) struct-index) field-names) field-name)))
+                        (if (< field-index 0)
+                            (return
+                                (type-error cx span
+                                    (+ "struct '" type-name "' has no field '" field-name "'")))
+                            unit)
+                        (check-expr cx value
+                            (WantTy (at (. (at (. cx structs) struct-index) field-tys) field-index)))
+                        (TyUnit)
+                    )
+                    (else (field-access-error cx field-name object-ty span))
+                )
+            )
+            (case EArray (elements) (check-array cx elements want span))
+            (case EAt (target index)
+                (let target-ty (check-expr cx target (WantAny)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (if (not (array-ty? target-ty))
+                    (return
+                        (type-error cx span (+ "cannot index a value of type " (show-ty target-ty))))
+                    unit)
+                (check-expr cx index (WantTy (TyInt)))
+                (element-type target-ty)
+            )
+            (case ESetAt (target index value)
+                (let target-ty (check-expr cx target (WantAny)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (if (not (array-ty? target-ty))
+                    (return
+                        (type-error cx span (+ "cannot index a value of type " (show-ty target-ty))))
+                    unit)
+                (check-expr cx index (WantTy (TyInt)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (check-expr cx value (WantTy (element-type target-ty)))
+                (TyUnit)
+            )
+            (case EPush (target value)
+                (let target-ty (check-expr cx target (WantAny)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (if (not (array-ty? target-ty))
+                    (return
+                        (type-error cx span
+                            (+ "cannot push into a value of type " (show-ty target-ty))))
+                    unit)
+                (check-expr cx value (WantTy (element-type target-ty)))
+                (TyUnit)
+            )
+            (case ELen (value)
+                (let value-ty (check-expr cx value (WantAny)))
+                (if (bad? cx) (return (TyNever)) unit)
+                (if (or (= value-ty (TyString)) (array-ty? value-ty))
+                    (TyInt)
+                    (type-error cx span
+                        (+ "len expects a string or array, found " (show-ty value-ty))))
+            )
+            (case EToStr (value)
+                (check-expr cx value (WantAny))
+                (TyString)
+            )
+            (case EPrint (newline stderr template args)
+                (check-expr cx template (WantTy (TyString)))
+                (let index 0)
+                (while (< index (len args))
+                    (if (bad? cx) (return (TyNever)) unit)
+                    (check-expr cx (at args index) (WantAny))
+                    (set index (+ index 1))
+                )
+                (TyUnit)
+            )
+            (case EBinary (op operands) (check-binary cx op operands span))
+            (case EAnd (operands) (check-bool-operands cx operands))
+            (case EOr (operands) (check-bool-operands cx operands))
+            (case ENot (operand)
+                (check-expr cx operand (WantTy (TyBool)))
+                (TyBool)
+            )
+            (case EBuiltin (name args) (check-builtin cx name args span))
+            (case EMatch (scrutinee arms else-branch)
+                (check-match cx scrutinee arms else-branch want span)
+            )
+            (case EReturn (value)
+                (match value
+                    (case SomeExpr (returned) (check-expr cx returned (WantTy (. cx ret))))
+                    (case NoExpr () (require cx (TyUnit) (WantTy (. cx ret)) span))
+                )
+                (TyNever)
+            )
+        ))
+    (if (bad? cx) (return (TyNever)) unit)
+    (require cx ty want span)
+))
+
+(fn check-bool-operands ((param cx Checker) (param operands (array Expr))) Ty (
+    (let index 0)
+    (while (< index (len operands))
+        (check-expr cx (at operands index) (WantTy (TyBool)))
+        (if (bad? cx) (return (TyNever)) unit)
+        (set index (+ index 1))
+    )
+    (TyBool)
+))
+
+(fn check-array ((param cx Checker) (param elements (array Expr)) (param want Want) (param span Span)) Ty (
+    (let known false)
+    (let element-ty (TyNever))
+    (match want
+        (case WantTy (expected)
+            (match expected
+                (case TyArray (inner)
+                    (set known true)
+                    (set element-ty inner)
+                )
+                (else unit)
+            )
+        )
+        (case WantAny () unit)
+    )
+    (let index 0)
+    (while (< index (len elements))
+        (let element (at elements index))
+        (let ty (check-expr cx element (if known (WantTy element-ty) (WantAny))))
+        (if (bad? cx) (return (TyNever)) unit)
+        (if (never? ty)
+            unit
+            (if known
+                (if (= element-ty ty)
+                    unit
+                    (return
+                        (type-error cx (. element span)
+                            (+ "array element type mismatch: expected " (show-ty element-ty)
+                                ", found " (show-ty ty)))))
+                (do
+                    (set known true)
+                    (set element-ty ty)
+                )))
+        (set index (+ index 1))
+    )
+    (if known
+        (TyArray element-ty)
+        (if (= (len elements) 0)
+            (type-error cx span
+                "cannot infer the element type of an empty array; add a type annotation")
+            (TyNever)))
+))
+
+; --- match ----------------------------------------------------------------
+
+(fn check-match (
+    (param cx Checker)
+    (param scrutinee Expr)
+    (param arms (array MatchArm))
+    (param else-branch MaybeBody)
+    (param want Want)
+    (param span Span)
+) Ty (
+    (let scrutinee-ty (check-expr cx scrutinee (WantAny)))
+    (if (bad? cx) (return (TyNever)) unit)
+    (match scrutinee-ty
+        (case TyNever () (TyNever))
+        (case TyEnum (enum-name) (check-enum-match cx enum-name arms else-branch want span))
+        (case TyArray (inner)
+            (type-error cx span
+                (+ "match scrutinee must be an enum or primitive value, found "
+                    (show-ty scrutinee-ty))))
+        (case TyStruct (name)
+            (type-error cx span
+                (+ "match scrutinee must be an enum or primitive value, found "
+                    (show-ty scrutinee-ty))))
+        (else (check-literal-match cx scrutinee-ty arms else-branch want span))
+    )
+))
+
+(fn new-arm-result ((param want Want)) ArmResult (
+    (match want
+        (case WantTy (expected) (ArmResult true expected))
+        (case WantAny () (ArmResult false (TyNever)))
+    )
+))
+
+(fn finish-arm-result ((param result ArmResult)) Ty (
+    (if (. result known) (. result ty) (TyNever))
+))
+
+(fn check-match-arm (
+    (param cx Checker)
+    (param body (array Expr))
+    (param want Want)
+    (param result ArmResult)
+    (param span Span)
+) Unit (
+    (let arm-want
+        (match want
+            (case WantTy (expected) want)
+            (case WantAny ()
+                (if (and (. result known) (not (never? (. result ty))))
+                    (WantTy (. result ty))
+                    (WantAny)))
+        ))
+    (push-scope cx)
+    (let arm-ty (check-sequence cx body arm-want span))
+    (if (bad? cx) (return) unit)
+    (pop-scope cx)
+    (match want
+        (case WantTy (expected) (set-field result ty expected))
+        (case WantAny ()
+            (if (not (. result known))
+                (set-field result ty arm-ty)
+                (do
+                    (let known-ty (. result ty))
+                    (if (never? known-ty)
+                        (set-field result ty arm-ty)
+                        (if (or (never? arm-ty) (= known-ty arm-ty))
+                            unit
+                            (return
+                                (fail-at (. cx f) span
+                                    (+ "match arms have different types: " (show-ty known-ty)
+                                        " and " (show-ty arm-ty))))))
+                )))
+    )
+    (set-field result known true)
+))
+
+(fn check-enum-match (
+    (param cx Checker)
+    (param enum-name string)
+    (param arms (array MatchArm))
+    (param else-branch MaybeBody)
+    (param want Want)
+    (param span Span)
+) Ty (
+    (let enum-index (find-enum cx enum-name))
+    (if (< enum-index 0)
+        (return (type-error cx span (+ "unknown enum '" enum-name "'")))
+        unit)
+    (let info (at (. cx enums) enum-index))
+    (let seen (array string) (array))
+    (let result (new-arm-result want))
+    (let index 0)
+    (while (< index (len arms))
+        (let arm (at arms index))
+        (let variant
+            (match (. arm pattern)
+                (case PVariant (name) name)
+                (case PLiteral (literal)
+                    (return
+                        (type-error cx (. arm span)
+                            (+ "cannot match a literal against enum '" enum-name "'"))))
+            ))
+        (let variant-index (index-of (. info variant-names) variant))
+        (if (< variant-index 0)
+            (return
+                (type-error cx (. arm span)
+                    (+ "enum '" enum-name "' has no variant '" variant "'")))
+            unit)
+        (let payload (at (. info payloads) variant-index))
+        (if (contains seen variant)
+            (return
+                (type-error cx (. arm span) (+ "variant '" variant "' is matched more than once")))
+            unit)
+        (push seen variant)
+        (if (not (= (len (. arm bindings)) (len payload)))
+            (return
+                (type-error cx (. arm span)
+                    (+ "variant '" variant "' expects " (str (len payload))
+                        " binding(s), found " (str (len (. arm bindings))))))
+            unit)
+        (push-scope cx)
+        (let binding-index 0)
+        (while (< binding-index (len payload))
+            (declare cx (at (. arm bindings) binding-index) (at payload binding-index))
+            (set binding-index (+ binding-index 1))
+        )
+        (check-match-arm cx (. arm body) want result (. arm span))
+        (if (bad? cx) (return (TyNever)) unit)
+        (pop-scope cx)
+        (set index (+ index 1))
+    )
+    (match else-branch
+        (case SomeBody (body)
+            (check-match-arm cx body want result span)
+        )
+        (case NoBody ()
+            (let missing (array string) (array))
+            (let variant-index 0)
+            (while (< variant-index (len (. info variant-names)))
+                (let name (at (. info variant-names) variant-index))
+                (if (contains seen name) unit (push missing name))
+                (set variant-index (+ variant-index 1))
+            )
+            (if (> (len missing) 0)
+                (fail-at (. cx f) span
+                    (+ "match on enum '" enum-name "' is not exhaustive; missing variant(s): "
+                        (join missing ", ") "; add (else ...) or handle them"))
+                unit)
+        )
+    )
+    (if (bad? cx) (TyNever) (finish-arm-result result))
+))
+
+(fn literal-ty ((param literal Literal)) Ty (
+    (match literal
+        (case LUnit () (TyUnit))
+        (case LInt (value) (TyInt))
+        (case LFloat (value) (TyFloat))
+        (case LBool (value) (TyBool))
+        (case LStr (value) (TyString))
+    )
+))
+
+(fn check-literal-match (
+    (param cx Checker)
+    (param scrutinee-ty Ty)
+    (param arms (array MatchArm))
+    (param else-branch MaybeBody)
+    (param want Want)
+    (param span Span)
+) Ty (
+    (let seen (array Literal) (array))
+    (let result (new-arm-result want))
+    (let index 0)
+    (while (< index (len arms))
+        (let arm (at arms index))
+        (let literal
+            (match (. arm pattern)
+                (case PLiteral (literal) literal)
+                (case PVariant (name)
+                    (return
+                        (type-error cx (. arm span)
+                            (+ "cannot match enum variant '" name "' against "
+                                (show-ty scrutinee-ty)))))
+            ))
+        (let case-ty (literal-ty literal))
+        (if (not (= case-ty scrutinee-ty))
+            (return
+                (type-error cx (. arm span)
+                    (+ "case literal type mismatch: expected " (show-ty scrutinee-ty)
+                        ", found " (show-ty case-ty))))
+            unit)
+        (if (contains seen literal)
+            (return (type-error cx (. arm span) "literal is matched more than once"))
+            unit)
+        (push seen literal)
+        (check-match-arm cx (. arm body) want result (. arm span))
+        (if (bad? cx) (return (TyNever)) unit)
+        (set index (+ index 1))
+    )
+    (match else-branch
+        (case SomeBody (body) (check-match-arm cx body want result span))
+        (case NoBody ()
+            (fail-at (. cx f) span
+                (+ "match on " (show-ty scrutinee-ty) " requires an else arm")))
+    )
+    (if (bad? cx) (TyNever) (finish-arm-result result))
+))
+
+; --- builtins -------------------------------------------------------------
+
+(fn check-arg ((param cx Checker) (param args (array Expr)) (param index int) (param ty Ty)) Unit (
+    (if (bad? cx)
+        unit
+        (do
+            (check-expr cx (at args index) (WantTy ty))
+            unit
+        ))
+))
+
+(fn check-builtin ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let string-ty (TyString))
+    (let int-ty (TyInt))
+    (match name
+        (case "abs"
+            (let ty (check-expr cx (at args 0) (WantAny)))
+            (if (bad? cx) (return (TyNever)) unit)
+            (if (numeric-ty? ty)
+                ty
+                (type-error cx span (+ name " expects int or float, found " (show-ty ty))))
+        )
+        (case "min" (check-min-max cx name args span))
+        (case "max" (check-min-max cx name args span))
+        (case "sqrt"
+            (let ty (check-expr cx (at args 0) (WantAny)))
+            (if (bad? cx) (return (TyNever)) unit)
+            (if (numeric-ty? ty)
+                (TyFloat)
+                (type-error cx span (+ name " expects int or float, found " (show-ty ty))))
+        )
+        (case "upper" (check-arg cx args 0 string-ty) string-ty)
+        (case "lower" (check-arg cx args 0 string-ty) string-ty)
+        (case "trim" (check-arg cx args 0 string-ty) string-ty)
+        (case "chars" (check-arg cx args 0 string-ty) (TyArray string-ty))
+        (case "whitespace?" (check-arg cx args 0 string-ty) (TyBool))
+        (case "contains"
+            (let container (check-expr cx (at args 0) (WantAny)))
+            (if (bad? cx) (return (TyNever)) unit)
+            (match container
+                (case TyString () (check-arg cx args 1 string-ty))
+                (case TyArray (inner) (check-arg cx args 1 inner))
+                (else
+                    (return
+                        (type-error cx span
+                            (+ name " expects a string or array container, found "
+                                (show-ty container)))))
+            )
+            (TyBool)
+        )
+        (case "starts-with" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyBool))
+        (case "ends-with" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyBool))
+        (case "split"
+            (check-arg cx args 0 string-ty)
+            (check-arg cx args 1 string-ty)
+            (TyArray string-ty)
+        )
+        (case "join"
+            (let target-ty (check-expr cx (at args 0) (WantAny)))
+            (if (bad? cx) (return (TyNever)) unit)
+            (match target-ty
+                (case TyArray (inner)
+                    (if (= inner string-ty)
+                        unit
+                        (return
+                            (type-error cx span
+                                (+ name " expects an array of strings, found (array "
+                                    (show-ty inner) ")"))))
+                )
+                (else
+                    (return
+                        (type-error cx span
+                            (+ name " expects an array of strings, found " (show-ty target-ty)))))
+            )
+            (check-arg cx args 1 string-ty)
+            string-ty
+        )
+        (case "replace"
+            (check-arg cx args 0 string-ty)
+            (check-arg cx args 1 string-ty)
+            (check-arg cx args 2 string-ty)
+            string-ty
+        )
+        (case "insert"
+            (let target-ty (check-array-arg cx name args span))
+            (check-arg cx args 1 int-ty)
+            (check-arg cx args 2 (element-type target-ty))
+            (TyUnit)
+        )
+        (case "remove"
+            (check-array-arg cx name args span)
+            (check-arg cx args 1 int-ty)
+            (TyUnit)
+        )
+        (case "slice"
+            (let target-ty (check-array-arg cx name args span))
+            (check-arg cx args 1 int-ty)
+            (check-arg cx args 2 int-ty)
+            target-ty
+        )
+        (case "parse-int" (check-arg cx args 0 string-ty) int-ty)
+        (case "parse-float" (check-arg cx args 0 string-ty) (TyFloat))
+        (case "to-int" (check-arg cx args 0 (TyFloat)) int-ty)
+        (case "to-float" (check-arg cx args 0 int-ty) (TyFloat))
+        (case "read-file" (check-arg cx args 0 string-ty) string-ty)
+        (case "write-file" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyUnit))
+        (case "append-file" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyUnit))
+        (case "read-lines" (check-arg cx args 0 string-ty) (TyArray string-ty))
+        (case "file-exists?" (check-arg cx args 0 string-ty) (TyBool))
+        (case "remove-file" (check-arg cx args 0 string-ty) (TyUnit))
+        (case "bytes" (check-arg cx args 0 string-ty) (TyArray int-ty))
+        (case "ord" (check-arg cx args 0 string-ty) int-ty)
+        (case "chr" (check-arg cx args 0 int-ty) string-ty)
+        (case "exit" (check-arg cx args 0 int-ty) (TyNever))
+        (else (type-error cx span (+ "unknown builtin '" name "'")))
+    )
+))
+
+; Checks that the first argument is an array and returns its type.
+(fn check-array-arg ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let target-ty (check-expr cx (at args 0) (WantAny)))
+    (if (bad? cx) (return (TyNever)) unit)
+    (if (array-ty? target-ty)
+        target-ty
+        (type-error cx span (+ name " expects an array, found " (show-ty target-ty))))
+))
+
+(fn check-min-max ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let first (check-expr cx (at args 0) (WantAny)))
+    (if (bad? cx) (return (TyNever)) unit)
+    (if (not (numeric-ty? first))
+        (return
+            (type-error cx span
+                (+ name " expects int or float operands, found " (show-ty first))))
+        unit)
+    (let index 1)
+    (while (< index (len args))
+        (check-arg cx args index first)
+        (set index (+ index 1))
+    )
+    first
+))
+
+; --- operators ------------------------------------------------------------
+
+; `+` and `*`: every non-diverging operand must share one supported type.
+(fn check-fold-op ((param cx Checker) (param op string) (param operands (array Expr)) (param span Span)) Ty (
+    (if (< (len operands) 2)
+        (return (type-error cx span (+ "operator '" op "' expects at least 2 operands")))
+        unit)
+    (let known false)
+    (let first (TyNever))
+    (let index 0)
+    (while (< index (len operands))
+        (let operand (at operands index))
+        (let ty (check-expr cx operand (WantAny)))
+        (if (bad? cx) (return (TyNever)) unit)
+        (if (never? ty)
+            unit
+            (if known
+                (if (= first ty)
+                    unit
+                    (return
+                        (type-error cx (. operand span)
+                            (+ "operator '" op "' operand type mismatch: expected "
+                                (show-ty first) ", found " (show-ty ty)))))
+                (do
+                    (if (not (or (numeric-ty? ty) (and (= op "+") (= ty (TyString)))))
+                        (return
+                            (type-error cx (. operand span)
+                                (+ "operator '" op "' does not support " (show-ty ty))))
+                        unit)
+                    (set known true)
+                    (set first ty)
+                )))
+        (set index (+ index 1))
+    )
+    first
+))
+
+; Binary `-`, `/` and `%`: the right operand is checked against the left.
+(fn check-arith-pair ((param cx Checker) (param op string) (param operands (array Expr))) Ty (
+    (let left (check-expr cx (at operands 0) (WantAny)))
+    (if (bad? cx) (return (TyNever)) unit)
+    (let right (check-expr cx (at operands 1) (if (never? left) (WantAny) (WantTy left))))
+    (if (bad? cx) (return (TyNever)) unit)
+    (let ty (if (never? left) right left))
+    (if (never? ty) (return (TyNever)) unit)
+    (if (numeric-ty? ty)
+        ty
+        (type-error cx (. (at operands 0) span)
+            (+ "operator '" op "' does not support " (show-ty ty))))
+))
+
+(fn check-binary ((param cx Checker) (param op string) (param operands (array Expr)) (param span Span)) Ty (
+    (let count (len operands))
+    (match op
+        (case "+" (check-fold-op cx op operands span))
+        (case "*" (check-fold-op cx op operands span))
+        (case "-"
+            (if (= count 1)
+                (do
+                    (let ty (check-expr cx (at operands 0) (WantAny)))
+                    (if (bad? cx) (return (TyNever)) unit)
+                    (if (or (never? ty) (numeric-ty? ty))
+                        (return ty)
+                        (return
+                            (type-error cx (. (at operands 0) span)
+                                (+ "operator '-' does not support " (show-ty ty)))))
+                )
+                unit)
+            (if (= count 2)
+                (check-arith-pair cx op operands)
+                (type-error cx span "operator '-' expects 1 or 2 operands"))
+        )
+        (else
+            (if (not (= count 2))
+                (return (type-error cx span (+ "operator '" op "' expects exactly 2 operands")))
+                unit)
+            (if (or (= op "/") (= op "%")) (return (check-arith-pair cx op operands)) unit)
+            (let left (check-expr cx (at operands 0) (WantAny)))
+            (if (bad? cx) (return (TyNever)) unit)
+            (let right (check-expr cx (at operands 1) (WantAny)))
+            (if (bad? cx) (return (TyNever)) unit)
+            (if (or (= op "=") (= op "!="))
+                (if (and (not (= left right)) (not (never? left)) (not (never? right)))
+                    (type-error cx (. (at operands 1) span)
+                        (+ "operator '" op "' operand type mismatch: " (show-ty left) " and "
+                            (show-ty right)))
+                    (TyBool))
+                (if (or (never? left) (never? right))
+                    (TyBool)
+                    (if (or
+                            (and (numeric-ty? left) (= left right))
+                            (and (= left (TyString)) (= right (TyString))))
+                        (TyBool)
+                        (type-error cx span
+                            (+ "operator '" op "' cannot compare " (show-ty left) " and "
+                                (show-ty right))))))
+        )
+    )
+))
+
+; ---------------------------------------------------------------------------
+; Rendering diagnostics (mirrors src/error.rs).
+; ---------------------------------------------------------------------------
+
+; Splits like Rust's `str::lines`: "\n" or "\r\n" endings, no trailing empty
+; line.
+(fn source-lines ((param source string)) (array string) (
+    (let pieces (split source "\n"))
+    (let lines (array string) (array))
+    (let index 0)
+    (while (< index (len pieces))
+        (let piece (at pieces index))
+        (if (< (+ index 1) (len pieces))
+            (push lines
+                (if (ends-with piece "\r") (take-chars piece (- (len piece) 1)) piece))
+            (if (= piece "") unit (push lines piece)))
+        (set index (+ index 1))
+    )
+    lines
+))
+
+(fn snippet ((param source string) (param span Span)) string (
+    (let lines (source-lines source))
+    (if (or (< (. span line) 1) (> (. span line) (len lines))) (return "") unit)
+    (let text (at lines (- (. span line) 1)))
+    (let items (chars text))
+    (let target (- (min (. span col) (+ (len items) 1)) 1))
+    (let parts (array string) (array text "\n"))
+    (let index 0)
+    (while (< index target)
+        (push parts (if (= (at items index) "\t") "\t" " "))
+        (set index (+ index 1))
+    )
+    (push parts "^\n")
+    (join parts "")
+))
+
+(fn render-compile-error ((param path string) (param source string) (param f Fail)) string (
+    (if (. f located)
+        (+ path ":" (str (. (. f span) line)) ":" (str (. (. f span) col)) ": error: "
+            (. f message) "\n" (snippet source (. f span)))
+        (+ path ": error: " (. f message) "\n"))
+))
+
+(fn run-check ((param path string)) Unit (
+    (let source (read-file path))
+    (let f (new-fail))
+    (match (tokenize source)
+        (case Failure (message span) (fail-at f span message))
+        (case Tokens (tokens)
+            (match (parse-tokens tokens)
+                (case ParseFailure (message span) (fail-at f span message))
+                (case ParsedNodes (nodes)
+                    (let program (build-program f nodes))
+                    (if (. f failed) unit (check-program f program))
+                )
+            )
+        )
+    )
+    (if (. f failed)
+        (do
+            (eprint "{}" (render-compile-error path source f))
+            (exit 1)
+        )
+        unit)
+))
+
 (fn print-nodes ((param nodes (array Node))) Unit (
     (let index 0)
     (while (< index (len nodes))
@@ -394,6 +3042,7 @@
 
 (fn print-usage () Unit (
     (println "usage: compiler.ovo <file.ovo>")
+    (println "       compiler.ovo check <file.ovo>")
 ))
 
 (fn print-diagnostic ((param kind string) (param message string) (param span Span)) Unit (
@@ -432,5 +3081,8 @@
         (return (print-usage))
         unit
     )
+    (if (and (= (at args 0) "check") (= (len args) 2))
+        (return (run-check (at args 1)))
+        unit)
     (run-parser (at args 0))
 ))

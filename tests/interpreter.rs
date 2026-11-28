@@ -1,4 +1,6 @@
-use ovo_lang::{RunError, run_source, run_source_with_args};
+use ovo_lang::{
+    DEFAULT_DEPTH_LIMIT, RunError, run_source, run_source_with_args, run_source_with_io,
+};
 
 fn describe(error: RunError) -> String {
     match error {
@@ -10,7 +12,7 @@ fn describe(error: RunError) -> String {
 fn run(source: &str) -> String {
     let mut output = Vec::new();
     match run_source(source, &mut output) {
-        Ok(()) => String::from_utf8(output).expect("output was not utf-8"),
+        Ok(_) => String::from_utf8(output).expect("output was not utf-8"),
         Err(error) => panic!("program failed: {}", describe(error)),
     }
 }
@@ -19,7 +21,7 @@ fn run_with_args(source: &str, args: &[&str]) -> String {
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
     let mut output = Vec::new();
     match run_source_with_args(source, &mut output, &args) {
-        Ok(()) => String::from_utf8(output).expect("output was not utf-8"),
+        Ok(_) => String::from_utf8(output).expect("output was not utf-8"),
         Err(error) => panic!("program failed: {}", describe(error)),
     }
 }
@@ -27,7 +29,7 @@ fn run_with_args(source: &str, args: &[&str]) -> String {
 fn failure(source: &str) -> String {
     let mut output = Vec::new();
     match run_source(source, &mut output) {
-        Ok(()) => panic!(
+        Ok(_) => panic!(
             "expected failure, got output {:?}",
             String::from_utf8_lossy(&output)
         ),
@@ -647,7 +649,10 @@ fn reading_missing_file_is_runtime_error() {
 #[test]
 fn selfhost_lexer_prints_usage_without_arguments() {
     let compiler = include_str!("../compiler.ovo");
-    assert_eq!(run(compiler), "usage: compiler.ovo <file.ovo>\n");
+    assert_eq!(
+        run(compiler),
+        "usage: compiler.ovo <file.ovo>\n       compiler.ovo check <file.ovo>\n"
+    );
 }
 
 #[test]
@@ -1139,4 +1144,139 @@ fn examples_run_as_documented() {
     for (source, expected) in cases {
         assert_eq!(run(source), expected);
     }
+}
+
+/// Runs a program capturing stdout, stderr and the exit status.
+fn run_io(source: &str) -> (String, String, i32) {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    match run_source_with_io(source, &mut out, &mut err, DEFAULT_DEPTH_LIMIT, &[]) {
+        Ok(status) => (
+            String::from_utf8(out).expect("stdout was not utf-8"),
+            String::from_utf8(err).expect("stderr was not utf-8"),
+            status,
+        ),
+        Err(error) => panic!("program failed: {}", describe(error)),
+    }
+}
+
+#[test]
+fn eprint_writes_to_stderr() {
+    let source = r#"
+(fn main () Unit (
+    (print "a")
+    (eprint "b{}" 1)
+    (println "c")
+    (eprintln "d {{}}")
+))
+"#;
+    assert_eq!(
+        run_io(source),
+        ("ac\n".to_string(), "b1d {}\n".to_string(), 0)
+    );
+}
+
+#[test]
+fn eprint_checks_its_template() {
+    assert_eq!(
+        failure("(fn main () Unit ((eprintln)))"),
+        "compile error: eprintln expects a format string"
+    );
+    assert_eq!(
+        failure("(fn main () Unit ((eprint \"{}\")))"),
+        "runtime error: not enough arguments for format string: placeholder 1 has no argument"
+    );
+}
+
+#[test]
+fn exit_stops_the_program_with_a_status() {
+    let source = r#"
+(fn check ((param n int)) int (
+    (if (< n 0) (exit 3) n)
+))
+
+(fn main () Unit (
+    (println "{}" (check 1))
+    (eprintln "bad input")
+    (check -1)
+    (println "unreachable")
+))
+"#;
+    assert_eq!(
+        run_io(source),
+        ("1\n".to_string(), "bad input\n".to_string(), 3)
+    );
+    assert_eq!(run_io("(fn main () Unit ((exit 0) (println \"x\")))").2, 0);
+    assert_eq!(run_io("(fn main () Unit ((println \"x\")))").2, 0);
+}
+
+#[test]
+fn exit_status_is_checked() {
+    assert_eq!(
+        failure("(fn main () Unit ((exit 256)))"),
+        "runtime error: exit status must be between 0 and 255, found 256"
+    );
+    assert_eq!(
+        failure("(fn main () Unit ((exit -1)))"),
+        "runtime error: exit status must be between 0 and 255, found -1"
+    );
+    assert!(failure("(fn main () Unit ((exit \"1\")))").starts_with("compile error:"));
+    assert_eq!(
+        failure("(fn exit () Unit ()) (fn main () Unit ())"),
+        "compile error: 'exit' is reserved and cannot be used as a function name"
+    );
+}
+
+#[test]
+fn bytes_ord_and_chr() {
+    let source = r#"
+(fn main () Unit (
+    (println "{}" (bytes "aé"))
+    (println "{}" (bytes ""))
+    (println "{} {} {}" (ord "A") (ord "é") (ord "😀"))
+    (println "{}{}{}" (chr 104) (chr 233) (chr 128512))
+    (println "{}" (= (chr (ord "\n")) "\n"))
+))
+"#;
+    assert_eq!(
+        run(source),
+        "[97, 195, 169]\n[]\n65 233 128512\nhé😀\ntrue\n"
+    );
+}
+
+#[test]
+fn ord_and_chr_report_invalid_input() {
+    assert_eq!(
+        failure("(fn main () Unit ((ord \"ab\")))"),
+        "runtime error: ord expects a single-character string, found 2 character(s)"
+    );
+    assert_eq!(
+        failure("(fn main () Unit ((ord \"\")))"),
+        "runtime error: ord expects a single-character string, found 0 character(s)"
+    );
+    assert_eq!(
+        failure("(fn main () Unit ((chr 55296)))"),
+        "runtime error: chr expects a Unicode scalar value, found 55296"
+    );
+    assert_eq!(
+        failure("(fn main () Unit ((chr -1)))"),
+        "runtime error: chr expects a Unicode scalar value, found -1"
+    );
+    assert!(failure("(fn main () Unit ((chr \"a\")))").starts_with("compile error:"));
+}
+
+#[test]
+fn identifiers_are_ascii_only() {
+    assert_eq!(
+        failure("(fn main () Unit ((let café 1)))"),
+        "compile error: variable name 'café' contains an invalid character 'é'"
+    );
+    assert_eq!(
+        failure("(fn main () Unit ((let 变量 1)))"),
+        "compile error: variable name '变量' must start with an ASCII letter or underscore"
+    );
+    assert_eq!(
+        run("(fn main () Unit ((let _a-1?! \"变量 café\") (println \"{}\" _a-1?!)))"),
+        "变量 café\n"
+    );
 }

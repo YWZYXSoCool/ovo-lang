@@ -1285,6 +1285,22 @@ impl Checker {
                 self.check_expr(&args[0], Some(&Ty::String))?;
                 Ok(Ty::Unit)
             }
+            Builtin::Bytes => {
+                self.check_expr(&args[0], Some(&Ty::String))?;
+                Ok(Ty::Array(Box::new(Ty::Int)))
+            }
+            Builtin::Ord => {
+                self.check_expr(&args[0], Some(&Ty::String))?;
+                Ok(Ty::Int)
+            }
+            Builtin::Chr => {
+                self.check_expr(&args[0], Some(&Ty::Int))?;
+                Ok(Ty::String)
+            }
+            Builtin::Exit => {
+                self.check_expr(&args[0], Some(&Ty::Int))?;
+                Ok(Ty::Never)
+            }
         }
     }
 

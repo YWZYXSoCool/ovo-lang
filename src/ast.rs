@@ -169,6 +169,10 @@ pub enum Builtin {
     RemoveFile,
     Chars,
     Whitespace,
+    Bytes,
+    Ord,
+    Chr,
+    Exit,
 }
 
 impl Builtin {
@@ -202,6 +206,10 @@ impl Builtin {
             "remove-file" => Some(Builtin::RemoveFile),
             "chars" => Some(Builtin::Chars),
             "whitespace?" => Some(Builtin::Whitespace),
+            "bytes" => Some(Builtin::Bytes),
+            "ord" => Some(Builtin::Ord),
+            "chr" => Some(Builtin::Chr),
+            "exit" => Some(Builtin::Exit),
             _ => None,
         }
     }
@@ -236,6 +244,10 @@ impl Builtin {
             Builtin::RemoveFile => "remove-file",
             Builtin::Chars => "chars",
             Builtin::Whitespace => "whitespace?",
+            Builtin::Bytes => "bytes",
+            Builtin::Ord => "ord",
+            Builtin::Chr => "chr",
+            Builtin::Exit => "exit",
         }
     }
 
@@ -266,7 +278,11 @@ impl Builtin {
             | Builtin::FileExists
             | Builtin::RemoveFile
             | Builtin::Chars
-            | Builtin::Whitespace => 1,
+            | Builtin::Whitespace
+            | Builtin::Bytes
+            | Builtin::Ord
+            | Builtin::Chr
+            | Builtin::Exit => 1,
         }
     }
 
@@ -339,6 +355,7 @@ pub enum ExprKind {
     ToStr(Box<Expr>),
     Print {
         newline: bool,
+        stderr: bool,
         template: Box<Expr>,
         args: Vec<Expr>,
     },
