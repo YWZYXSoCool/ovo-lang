@@ -1,0 +1,41 @@
+
+(fn classify ((param ch string)) string (
+    (match ch
+        (case "(" "open")
+        (case ")" "close")
+        (case "" "empty")
+        (else () "other")))
+)
+
+(fn bucket ((param n int)) string (
+    (match n
+        (case 0 "zero")
+        (case 1 "one")
+        (else () "many")))
+)
+
+(fn flag ((param value bool)) string (
+    (match value
+        (case true "yes")
+        (case false "no")
+        (else () "unknown")))
+)
+
+(fn zero-or ((param n int)) int (
+    (match n
+        (case 0 (return 10))
+        (else () 20)))
+)
+
+(fn main () Unit (
+    (println "{}" (classify "("))
+    (println "{}" (classify ")"))
+    (println "{}" (classify ""))
+    (println "{}" (classify "x"))
+    (println "{}" (bucket 0))
+    (println "{}" (bucket 1))
+    (println "{}" (bucket 9))
+    (println "{}" (flag true))
+    (println "{}" (zero-or 0))
+    (println "{}" (zero-or 7))
+))

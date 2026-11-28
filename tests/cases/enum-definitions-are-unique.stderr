@@ -1,0 +1,3 @@
+tests/cases/enum-definitions-are-unique.ovo:3:10: error: variant 'X' is defined more than once across enums
+(enum B ((case X)))
+         ^

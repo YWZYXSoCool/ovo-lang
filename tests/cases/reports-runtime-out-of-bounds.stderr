@@ -1,0 +1,4 @@
+tests/cases/reports-runtime-out-of-bounds.ovo:1:33: runtime error: array index 2 is out of bounds (length 2)
+(fn main () Unit ((println "{}" (at (array 1 2) 2))))
+                                ^
+  in function 'main'

@@ -1,0 +1,3 @@
+tests/cases/identifiers-are-ascii-only.ovo:1:24: error: variable name 'café' contains an invalid character 'é'
+(fn main () Unit ((let café 1)))
+                       ^

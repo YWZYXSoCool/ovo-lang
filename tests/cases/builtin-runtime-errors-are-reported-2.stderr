@@ -1,0 +1,4 @@
+tests/cases/builtin-runtime-errors-are-reported-2.ovo:1:19: runtime error: remove index 1 is out of bounds (length 1)
+(fn main () Unit ((remove (array 1) 1)))
+                  ^
+  in function 'main'

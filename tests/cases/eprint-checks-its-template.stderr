@@ -1,0 +1,3 @@
+tests/cases/eprint-checks-its-template.ovo:1:19: error: eprintln expects a format string
+(fn main () Unit ((eprintln)))
+                  ^

@@ -1,0 +1,4 @@
+tests/cases/reports-integer-overflow.ovo:1:33: runtime error: integer overflow
+(fn main () Unit ((println "{}" (+ 9223372036854775807 1))))
+                                ^
+  in function 'main'

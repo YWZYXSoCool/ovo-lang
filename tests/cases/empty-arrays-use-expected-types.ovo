@@ -1,0 +1,8 @@
+
+(fn main () Unit (
+    (let numbers (array int) (array))
+    (push numbers 7)
+    (let nested (array (array int)) (array (array)))
+    (push (at nested 0) 8)
+    (println "{} {}" (at (at nested 0) 0) (at numbers 0))
+))

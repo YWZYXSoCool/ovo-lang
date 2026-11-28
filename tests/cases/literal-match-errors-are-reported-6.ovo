@@ -1,0 +1,1 @@
+(fn main () Unit ((println "{}" (match (array 1) (else () 2)))))

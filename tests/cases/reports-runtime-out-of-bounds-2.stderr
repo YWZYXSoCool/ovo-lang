@@ -1,0 +1,4 @@
+tests/cases/reports-runtime-out-of-bounds-2.ovo:1:33: runtime error: array index -1 is out of bounds
+(fn main () Unit ((println "{}" (at (array 1 2) -1))))
+                                ^
+  in function 'main'

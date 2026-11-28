@@ -1,0 +1,4 @@
+
+(enum A ((case pick)))
+(fn pick () Unit ())
+(fn main () Unit ())

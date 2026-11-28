@@ -1,0 +1,3 @@
+tests/cases/enum-definitions-are-unique-2.ovo:2:10: error: variant 'pick' conflicts with an existing definition name
+(enum A ((case pick)))
+         ^

@@ -1,0 +1,3 @@
+tests/cases/literal-match-errors-are-reported-3.ovo:1:53: error: literal is matched more than once
+(fn main () Unit ((println "{}" (match 1 (case 1 2) (case 1 3) (else () 4)))))
+                                                    ^

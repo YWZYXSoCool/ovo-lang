@@ -1,0 +1,3 @@
+tests/cases/builtin-arity-and-types-are-checked-3.ovo:1:33: error: join expects an array of strings, found (array int)
+(fn main () Unit ((println "{}" (join (array 1 2) ","))))
+                                ^

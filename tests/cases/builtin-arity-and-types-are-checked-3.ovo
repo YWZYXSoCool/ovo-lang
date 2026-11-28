@@ -1,0 +1,1 @@
+(fn main () Unit ((println "{}" (join (array 1 2) ","))))

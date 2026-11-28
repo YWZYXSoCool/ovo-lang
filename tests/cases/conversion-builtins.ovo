@@ -1,0 +1,9 @@
+
+(fn main () Unit (
+    (println "{}" (parse-int "42"))
+    (println "{}" (parse-int "-7"))
+    (println "{}" (parse-float "2.5"))
+    (println "{}" (to-int 7.9))
+    (println "{}" (to-int -7.9))
+    (println "{}" (to-float 3))
+))

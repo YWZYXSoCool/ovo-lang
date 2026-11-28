@@ -1,0 +1,16 @@
+
+(enum Color ((case Red) (case Green) (case Blue)))
+
+(fn color-name ((param color Color)) string (
+    (match color
+        (case Red () "red")
+        (case Green () "green")
+        (case Blue () "blue")))
+)
+
+(fn main () Unit (
+    (println "{}" (color-name (Red)))
+    (println "{}" (Green))
+    (println "{}" (= (Red) (Red)))
+    (println "{}" (= (Red) (Blue)))
+))

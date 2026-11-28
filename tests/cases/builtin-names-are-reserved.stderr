@@ -1,0 +1,3 @@
+tests/cases/builtin-names-are-reserved.ovo:1:5: error: 'min' is reserved and cannot be used as a function name
+(fn min () Unit ())
+    ^

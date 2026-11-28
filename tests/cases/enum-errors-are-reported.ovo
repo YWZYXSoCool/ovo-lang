@@ -1,0 +1,3 @@
+
+(enum E ((case A) (case B)))
+(fn main () Unit ((match (A) (case A () unit))))

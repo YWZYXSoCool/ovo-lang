@@ -1,0 +1,19 @@
+
+(enum Sign ((case Negative) (case Zero) (case Positive)))
+(struct Pixel ((field color Sign) (field x int)))
+
+(fn label ((param sign Sign)) int (
+    (match sign
+        (case Negative () -1)
+        (case Zero () 0)
+        (else 1)))
+)
+
+(fn main () Unit (
+    (println "{}" (label (Positive)))
+    (println "{}" (label (Negative)))
+    (let pixel (Pixel (Zero) 3))
+    (println "{}" pixel)
+    (let signs (array (Negative) (Positive)))
+    (println "{}" signs)
+))

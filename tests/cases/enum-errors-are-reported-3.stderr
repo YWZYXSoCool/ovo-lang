@@ -1,0 +1,3 @@
+tests/cases/enum-errors-are-reported-3.ovo:3:44: error: variant 'A' is matched more than once
+(fn main () Unit ((match (A) (case A () 1) (case A () 2))))
+                                           ^

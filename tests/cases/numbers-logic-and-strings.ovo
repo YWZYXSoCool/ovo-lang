@@ -1,0 +1,9 @@
+
+(fn main () Unit (
+    (println "{}" (+ 1.5 2.25))
+    (println "{}" (+ "a" "b" "c"))
+    (println "{}" (not (= 1 2)))
+    (println "{}" (if (< 3 0) "negative" (if (= 3 0) "zero" "positive")))
+    (println "{}" (- 5))
+    (println "{}" (* 2 3 4))
+))

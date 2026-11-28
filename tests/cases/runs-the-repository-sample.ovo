@@ -1,0 +1,7 @@
+(fn greet ((param name string)) Unit (
+    (print "hello {}" name)
+))
+
+(fn main () Unit (
+    (greet "ovo-lang")
+))

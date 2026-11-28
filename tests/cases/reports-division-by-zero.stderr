@@ -1,0 +1,4 @@
+tests/cases/reports-division-by-zero.ovo:1:33: runtime error: division by zero
+(fn main () Unit ((println "{}" (/ 1 0))))
+                                ^
+  in function 'main'

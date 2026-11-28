@@ -1,0 +1,14 @@
+
+(enum List ((case Nil) (case Cons int List)))
+
+(fn sum ((param items List)) int (
+    (match items
+        (case Nil () 0)
+        (case Cons (head tail) (+ head (sum tail)))
+    )
+))
+
+(fn main () Unit (
+    (println "{}" (sum (Cons 1 (Cons 2 (Nil)))))
+    (println "{}" (Cons 1 (Nil)))
+))

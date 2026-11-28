@@ -1,0 +1,6 @@
+
+(fn main ((param args (array string))) Unit (
+    (println "{}" (len args))
+    (println "{}" args)
+    (println "{}" (at args 0))
+))

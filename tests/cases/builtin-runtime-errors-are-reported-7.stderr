@@ -1,0 +1,4 @@
+tests/cases/builtin-runtime-errors-are-reported-7.ovo:1:33: runtime error: cannot convert inf to int: not a finite float
+(fn main () Unit ((println "{}" (to-int 1e309))))
+                                ^
+  in function 'main'

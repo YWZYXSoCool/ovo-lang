@@ -1,0 +1,4 @@
+tests/cases/builtin-runtime-errors-are-reported.ovo:1:33: runtime error: slice range 0..3 is out of bounds (length 2)
+(fn main () Unit ((println "{}" (slice (array 1 2) 0 3))))
+                                ^
+  in function 'main'

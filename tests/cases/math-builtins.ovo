@@ -1,0 +1,9 @@
+
+(fn main () Unit (
+    (println "{}" (abs -5))
+    (println "{}" (abs -2.5))
+    (println "{} {}" (min 3 1 2) (max 3 1 2))
+    (println "{} {}" (min 1.5 2.5) (max 1.5 2.5))
+    (println "{}" (sqrt 16))
+    (println "{}" (sqrt 2.25))
+))

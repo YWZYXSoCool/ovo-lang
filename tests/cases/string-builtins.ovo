@@ -1,0 +1,17 @@
+
+(fn main () Unit (
+    (println "{}" (upper "ovo"))
+    (println "{}" (lower "OVO"))
+    (println "{}" (trim "  hi  "))
+    (println "{}" (contains "hello world" "lo w"))
+    (println "{}" (contains (array 1 2 3) 2))
+    (println "{}" (starts-with "hello" "he"))
+    (println "{}" (ends-with "hello" "lo"))
+    (println "{}" (split "a,b,c" ","))
+    (println "{}" (join (array "a" "b") "-"))
+    (println "{}" (replace "aaa" "a" "b"))
+    (println "{}" (chars "abc"))
+    (println "{}" (whitespace? " \t\n"))
+    (println "{}" (whitespace? "x"))
+    (println "{}" (whitespace? ""))
+))

@@ -76,11 +76,15 @@ fn inputs() -> Vec<f64> {
     ];
     // Every power of two, plus the doubles on either side of it: the
     // round-trip interval is asymmetric exactly there.
-    for exponent in -1074..=1023 {
-        let power = 2.0f64.powi(exponent);
-        values.push(power);
-        values.push(f64::from_bits(power.to_bits() + 1));
-        values.push(f64::from_bits(power.to_bits() - 1));
+    // Subnormal powers are single mantissa bits; normal ones have an empty
+    // mantissa under each exponent.
+    let powers = (0..52)
+        .map(|bit| 1u64 << bit)
+        .chain((1..2047u64).map(|exponent| exponent << 52));
+    for bits in powers {
+        values.push(f64::from_bits(bits));
+        values.push(f64::from_bits(bits + 1));
+        values.push(f64::from_bits(bits - 1));
     }
     for exponent in -325..=309 {
         values.push(format!("1e{}", exponent).parse().unwrap());

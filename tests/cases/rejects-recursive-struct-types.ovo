@@ -1,0 +1,3 @@
+
+(struct Node ((field next Node)))
+(fn main () Unit ())

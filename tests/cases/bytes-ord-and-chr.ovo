@@ -1,0 +1,8 @@
+
+(fn main () Unit (
+    (println "{}" (bytes "aé"))
+    (println "{}" (bytes ""))
+    (println "{} {} {}" (ord "A") (ord "é") (ord "😀"))
+    (println "{}{}{}" (chr 104) (chr 233) (chr 128512))
+    (println "{}" (= (chr (ord "\n")) "\n"))
+))

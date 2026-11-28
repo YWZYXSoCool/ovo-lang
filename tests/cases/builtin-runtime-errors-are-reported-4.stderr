@@ -1,0 +1,4 @@
+tests/cases/builtin-runtime-errors-are-reported-4.ovo:1:33: runtime error: split separator cannot be empty
+(fn main () Unit ((println "{}" (split "a" ""))))
+                                ^
+  in function 'main'

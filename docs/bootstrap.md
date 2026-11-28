@@ -145,6 +145,7 @@ stage3  ovoc2 编译 ovoc.ovo                  → ovoc3
 | 浮点显示 | 必须复现 Rust `f64` 的 `Display`：最短往返表示，且从不使用科学计数法。已实现于 `runtime/ovo_float.c`：借助 `printf`/`strtod` 逐位数搜索最短往返表示；2 的整数次幂附近检查邻居候选；平局时取较大一侧（glibc 舍入到偶数，Rust 取较大者）。`tests/runtime_float.rs` 对约 26 万个值（含全部 2 的幂及其相邻值、10 的幂、随机位模式）逐位比对 |
 | `print` 模板 | 模板不是字面量时在运行时解析；是字面量时编译期预先切分，但错误行为必须与运行时版本一致 |
 | 文件 I/O、`parse-*` | 运行时 C 函数，错误信息措辞与 Rust 版一致 |
+| Unicode（`upper`/`lower`/`trim`/`whitespace?`、嵌套字符串的 `{:?}` 转义） | 已实现于 `runtime/ovo_string.c`。所需的表 `runtime/ovo_unicode_data.c` 不取自外部 Unicode 数据，而是由 `tests/runtime_unicode.rs` 遍历全部码点、按 Rust 工具链的实际行为生成，词尾 Σ 规则所需的 Case_Ignorable/Cased 也通过构造字符串探测得到。工具链的 Unicode 版本变化时测试会失败，用 `OVO_BLESS=1` 重新生成 |
 
 运行时库 `libovort` 第一版用 C 编写（约 1–2 千行）。之后可以逐步改用 ovo 编写，但不作为自举前提。
 
@@ -200,7 +201,7 @@ stage0 的 Rust 解释器**不实现宏**。为此约定：**ovoc 自身的源�
 2. **执行差分**：比较 `ovo run`、`ovoc run`（内置解释器）和 `ovoc build` 产物三者的 stdout、stderr、退出码。
 3. **不动点**：在 CI 中构建 stage1 到 stage3，并比较 `.ll`。
 4. **随机测试**：浮点显示、整数边界、字符串 Unicode 处理用随机输入与 Rust 输出对拍。
-5. 测试用例从 `tests/interpreter.rs` 中的内联源码抽取为 `tests/cases/*.ovo` 加期望输出文件，使 Rust 测试和 ovoc 测试共用同一批用例。
+5. 测试用例放在 `tests/cases/`：`<name>.ovo` 加 `.stdout`，可选 `.stderr`、`.status`、`.args`（缺省为空、0、无参数）。最初从 `tests/interpreter.rs` 实际执行的程序导出（读写文件的用例除外）。语义有意变更后用 `OVO_BLESS=1 cargo test --test cases` 重新生成期望。
 
 ## 8. 风险与待定问题
 
@@ -225,7 +226,7 @@ stage0 的 Rust 解释器**不实现宏**。为此约定：**ovoc 自身的源�
 
 1. 在 Rust 解释器和 spec 中加入 `exit`、`eprint`/`eprintln`、`bytes`/`ord`/`chr`（已完成），标识符收紧为仅 ASCII（已完成）、`include` 暂缓（设计已定，见第 4 节）。
 2. ~~把 `compiler.ovo` 拆分为多个文件~~：依赖 `include`，暂缓。
-3. 把测试用例抽取为 `tests/cases/`，搭建差分测试框架。
+3. ~~把测试用例抽取为 `tests/cases/`~~：已完成，`tests/cases.rs` 通过 `ovo` 命令行逐字比对 117 个用例；编译产物的差分运行待阶段 B 接入。
 4. ~~在 ovo 中实现 surface 和 typeck（阶段 A）~~：已完成。
 5. 安装 LLVM 和 clang（进行中：clang-18 来自 apt.llvm.org），编写 `libovort` 原型（浮点显示已完成），手写几个 `.ll` 验证值表示与调用约定。
 6. typeck 已把每个表达式的类型写回 AST（`Expr` 的 `ty` 字段），供 lower 使用；未被检查的不可达表达式保留 `TyNever`。

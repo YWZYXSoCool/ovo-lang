@@ -1,0 +1,1 @@
+(fn main () Unit ((println "{}" (match 1 (case 1 2)))))

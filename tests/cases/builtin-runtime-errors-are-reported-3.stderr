@@ -1,0 +1,4 @@
+tests/cases/builtin-runtime-errors-are-reported-3.ovo:1:33: runtime error: cannot parse "x" as int
+(fn main () Unit ((println "{}" (parse-int "x"))))
+                                ^
+  in function 'main'

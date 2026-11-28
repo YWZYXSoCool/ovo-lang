@@ -1,0 +1,3 @@
+tests/cases/rejects-invalid-number-literals-6.ovo:1:33: error: invalid number literal '1e'
+(fn main () Unit ((println "{}" 1e)))
+                                ^

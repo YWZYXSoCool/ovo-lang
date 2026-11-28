@@ -1,0 +1,3 @@
+tests/cases/exit-status-is-checked-4.ovo:1:5: error: 'exit' is reserved and cannot be used as a function name
+(fn exit () Unit ()) (fn main () Unit ())
+    ^

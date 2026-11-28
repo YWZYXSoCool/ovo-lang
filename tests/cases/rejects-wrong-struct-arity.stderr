@@ -1,0 +1,3 @@
+tests/cases/rejects-wrong-struct-arity.ovo:3:33: error: struct 'Point' expects 2 field value(s), found 1
+(fn main () Unit ((println "{}" (Point 1))))
+                                ^

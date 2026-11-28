@@ -1,0 +1,8 @@
+
+(fn main () Unit (
+    (println "a\tb\nc")
+    (println "{{}} {}" 42)
+    (println "{}" true)
+    (println "{}" 1.5)
+    (println "{}" unit)
+))

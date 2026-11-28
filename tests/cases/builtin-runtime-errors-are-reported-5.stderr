@@ -1,0 +1,4 @@
+tests/cases/builtin-runtime-errors-are-reported-5.ovo:1:33: runtime error: replace source cannot be empty
+(fn main () Unit ((println "{}" (replace "a" "" "b"))))
+                                ^
+  in function 'main'

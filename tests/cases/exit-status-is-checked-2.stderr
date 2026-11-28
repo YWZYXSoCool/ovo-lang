@@ -1,0 +1,4 @@
+tests/cases/exit-status-is-checked-2.ovo:1:19: runtime error: exit status must be between 0 and 255, found -1
+(fn main () Unit ((exit -1)))
+                  ^
+  in function 'main'

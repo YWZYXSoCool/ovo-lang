@@ -1,0 +1,9 @@
+
+(fn bump ((param x int)) int (
+    (set x (+ x 1))
+    x
+))
+
+(fn main () Unit (
+    (println "{}" (bump 41))
+))

@@ -1,0 +1,3 @@
+tests/cases/rejects-invalid-main-signatures.ovo:1:1: error: entry function 'main' must take no parameters or a single (array string) parameter, and return Unit
+(fn main ((param args int)) Unit ())
+^
