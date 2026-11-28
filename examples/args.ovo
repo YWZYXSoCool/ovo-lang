@@ -1,0 +1,7 @@
+(fn main ((param args (array string))) Unit (
+    (println "arguments: {}" (len args))
+    (let index 0)
+    (while (< index (len args))
+        (println "{}: {}" index (at args index))
+        (set index (+ index 1)))
+))

@@ -1,0 +1,13 @@
+(enum Shape ((case Circle int) (case Rectangle int int)))
+
+(fn area ((param shape Shape)) int (
+    (match shape
+        (case Circle (radius) (* 3 radius radius))
+        (case Rectangle (width height) (* width height)))
+))
+
+(fn main () Unit (
+    (println "area: {}" (area (Circle 2)))
+    (println "area: {}" (area (Rectangle 3 4)))
+    (println "{}" (Rectangle 3 4))
+))

@@ -1,0 +1,5 @@
+(fn fact ((param n int)) int ((if (<= n 1) 1 (* n (fact (- n 1))))))
+
+(fn main () Unit (
+    (println "{}" (fact 10))
+))
