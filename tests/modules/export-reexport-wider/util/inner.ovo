@@ -1,0 +1,2 @@
+(export-package
+    (fn helper () int (1)))

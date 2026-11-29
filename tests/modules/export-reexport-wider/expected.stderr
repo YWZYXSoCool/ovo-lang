@@ -1,0 +1,3 @@
+tests/modules/export-reexport-wider/util/api.ovo:2:9: error: 'helper' is visible only within package 'util' and cannot be re-exported more widely
+(export inner.helper)
+        ^

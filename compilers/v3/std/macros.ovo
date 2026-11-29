@@ -1,0 +1,157 @@
+; @std/macros.ovo: control-flow and loop macros (docs/stdlib.md).
+;
+; Every macro expands to core forms only, so importing just the ones a
+; module uses is enough. Temporaries come from gensym; the names a caller
+; passes (loop variables) are bound as written.
+
+(import "syntax.ovo" _ *)
+
+; `body` as one expression: itself when it is one form, unit when empty,
+; else (do body...).
+(fn block ((param body (array Syntax))) Syntax (
+    (if (= (len body) 0) (return (atom "unit")) unit)
+    (if (= (len body) 1) (at body 0) (quasi (do (unquote-splice body))))
+))
+
+(fn temp ((param prefix string)) Syntax ((atom (gensym prefix))))
+
+(export
+    ; --- conditionals ---------------------------------------------------------
+
+    ; (when cond body...): body when cond holds; Unit.
+    (macro when ((param cond Syntax) (param body (array Syntax))) Syntax (
+        (quasi (if (unquote cond) (unquote (block body)) unit))
+    ))
+
+    ; (unless cond body...): body when cond does not hold; Unit.
+    (macro unless ((param cond Syntax) (param body (array Syntax))) Syntax (
+        (quasi (if (unquote cond) unit (unquote (block body))))
+    ))
+
+    ; (cond (test body...)... (else body...)): the body of the first test that
+    ; holds; without an else clause the value is unit (bodies must be Unit).
+    (macro cond ((param clauses (array Syntax))) Syntax (
+        (let result (atom "unit"))
+        (let index (- (len clauses) 1))
+        (while (>= index 0)
+            (let parts (items-of (at clauses index)))
+            (let body (slice parts 1 (len parts)))
+            (set result
+                (if (= (text-of (at parts 0)) "else")
+                    (block body)
+                    (quasi (if (unquote (at parts 0)) (unquote (block body)) (unquote result)))))
+            (set index (- index 1)))
+        result
+    ))
+
+    ; (return-if cond [value]): return (value) from the function when cond holds.
+    (macro return-if ((param cond Syntax) (param value (array Syntax))) Syntax (
+        (quasi (if (unquote cond) (return (unquote-splice value)) unit))
+    ))
+
+    ; (return-unless cond [value]): return (value) when cond does not hold.
+    (macro return-unless ((param cond Syntax) (param value (array Syntax))) Syntax (
+        (quasi (if (unquote cond) unit (return (unquote-splice value))))
+    ))
+
+    ; --- loops ----------------------------------------------------------------
+
+    ; (each-index i limit body...): body with i = 0, 1, ... while i < limit;
+    ; `limit` is evaluated before every iteration, and i is local to the loop.
+    (macro each-index ((param index Syntax) (param limit Syntax) (param body (array Syntax))) Syntax (
+        (quasi
+            (do
+                (let (unquote index) 0)
+                (while (< (unquote index) (unquote limit))
+                    (unquote-splice body)
+                    (set (unquote index) (+ (unquote index) 1)))))
+    ))
+
+    ; (each item array body...): body with item bound to each element in
+    ; order. The array expression is evaluated once; elements pushed during
+    ; the loop are visited too.
+    (macro each ((param item Syntax) (param items Syntax) (param body (array Syntax))) Syntax (
+        (let source (temp "each"))
+        (let index (temp "each-index"))
+        (quasi
+            (do
+                (let (unquote source) (unquote items))
+                (let (unquote index) 0)
+                (while (< (unquote index) (len (unquote source)))
+                    (let (unquote item) (at (unquote source) (unquote index)))
+                    (unquote-splice body)
+                    (set (unquote index) (+ (unquote index) 1)))))
+    ))
+
+    ; (times n body...): body n times (n evaluated once).
+    (macro times ((param count Syntax) (param body (array Syntax))) Syntax (
+        (let limit (temp "times"))
+        (let index (temp "times-index"))
+        (quasi
+            (do
+                (let (unquote limit) (unquote count))
+                (let (unquote index) 0)
+                (while (< (unquote index) (unquote limit))
+                    (unquote-splice body)
+                    (set (unquote index) (+ (unquote index) 1)))))
+    ))
+
+    ; --- updates ----------------------------------------------------------------
+
+    ; (inc! x) / (dec! x): add or subtract 1 from variable x.
+    (macro inc! ((param target Syntax)) Syntax (
+        (quasi (set (unquote target) (+ (unquote target) 1)))
+    ))
+
+    (macro dec! ((param target Syntax)) Syntax (
+        (quasi (set (unquote target) (- (unquote target) 1)))
+    ))
+
+    ; (push-all! target items): push every element of array `items` onto
+    ; array `target` (any element type).
+    (macro push-all! ((param target Syntax) (param items Syntax)) Syntax (
+        (let source (temp "push-all"))
+        (let index (temp "push-all-index"))
+        (quasi
+            (do
+                (let (unquote source) (unquote items))
+                (let (unquote index) 0)
+                (while (< (unquote index) (len (unquote source)))
+                    (push (unquote target) (at (unquote source) (unquote index)))
+                    (set (unquote index) (+ (unquote index) 1)))))
+    ))
+
+    ; --- searching ----------------------------------------------------------------
+
+    ; (index-where item array test): the index of the first element for
+    ; which `test` (with item bound to it) holds, or -1.
+    (macro index-where ((param item Syntax) (param items Syntax) (param test Syntax)) Syntax (
+        (search item items test)
+    ))
+
+    ; (any? item array test) / (all? item array test)
+    (macro any? ((param item Syntax) (param items Syntax) (param test Syntax)) Syntax (
+        (quasi (>= (unquote (search item items test)) 0))
+    ))
+
+    (macro all? ((param item Syntax) (param items Syntax) (param test Syntax)) Syntax (
+        (quasi (< (unquote (search item items (quasi (not (unquote test))))) 0))
+    ))
+)
+
+; The loop behind index-where, any? and all?.
+(fn search ((param item Syntax) (param items Syntax) (param test Syntax)) Syntax (
+    (let source (temp "search"))
+    (let found (temp "found"))
+    (let index (temp "search-index"))
+    (quasi
+        (do
+            (let (unquote source) (unquote items))
+            (let (unquote found) -1)
+            (let (unquote index) 0)
+            (while (and (< (unquote found) 0) (< (unquote index) (len (unquote source))))
+                (let (unquote item) (at (unquote source) (unquote index)))
+                (if (unquote test) (set (unquote found) (unquote index)) unit)
+                (set (unquote index) (+ (unquote index) 1)))
+            (unquote found)))
+))

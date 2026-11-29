@@ -1,0 +1,3 @@
+(struct Plain ((field x int)))
+(c-struct Bad ((field plain Plain)))
+(fn main () Unit ())

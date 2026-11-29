@@ -1,0 +1,2 @@
+(decl f () c-int (symbol "1x"))
+(fn main () Unit ())

@@ -1,0 +1,4 @@
+(import "@std/syntax.ovo" _ *)
+; usable in lib/ only
+(export-super
+    (macro twice ((param e Syntax)) Syntax ((quasi (+ (unquote e) (unquote e))))))

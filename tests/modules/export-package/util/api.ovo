@@ -1,0 +1,3 @@
+(import "inner.ovo" inner (helper))
+(export
+    (fn greet ((param name string)) string ((helper (+ "hello " name)))))

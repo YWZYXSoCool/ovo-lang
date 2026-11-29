@@ -1,0 +1,3 @@
+tests/closures/builtin-as-value/main.ovo:1:26: error: undefined variable 'upper'
+(fn main () Unit ((let f upper)))
+                         ^

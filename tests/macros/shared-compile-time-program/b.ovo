@@ -1,0 +1,2 @@
+(import "macros.ovo" m)
+(export (fn from-b () int ((m.twice-sum (m.twice-sum 5)))))

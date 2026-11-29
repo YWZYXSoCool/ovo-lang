@@ -1,0 +1,12 @@
+; C library functions called directly through C types: no C glue.
+(decl strlen ((param s c-string)) c-size)
+(decl c-abs ((param n c-int)) c-int (symbol "abs"))
+(decl toupper ((param c c-int)) c-int)
+(decl atoi ((param s c-string)) c-int)
+(decl cbrtf ((param x c-float)) c-float)
+(decl hypot ((param x c-double) (param y c-double)) c-double)
+
+(fn main () Unit (
+    (println "{} {} {}" (strlen "héllo") (c-abs -42) (chr (toupper (ord "q"))))
+    (println "{} {} {}" (atoi "  123abc") (cbrtf 27.0) (hypot 3.0 4.0))
+))

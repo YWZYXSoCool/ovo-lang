@@ -1,0 +1,2 @@
+(import "@util/inner.ovo" inner (helper))
+(fn main () Unit ((println "{}" (helper "x"))))

@@ -1,0 +1,4 @@
+(import "macros.ovo" _ (twice-sum))
+(import "a.ovo" a)
+(import "b.ovo" b)
+(fn main () Unit ((println "{} {} {}" (a.from-a) (b.from-b) (twice-sum 21))))

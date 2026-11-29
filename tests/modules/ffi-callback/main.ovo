@@ -1,0 +1,24 @@
+; Callbacks: ovo functions with a C entry point, passed with c-function.
+(struct Calls ((field count int) (field seen (array int))))
+
+(decl apply-twice ((param f c-function) (param x c-int) (param data Calls)) c-int)
+(decl each-digit ((param n c-long) (param visit c-function) (param data Calls)) Unit)
+
+; C passes back `data`, the ovo struct, as void *
+(callback add-ten ((param x c-int) (param data Calls)) c-int (
+    (set-field data count (+ (. data count) 1))
+    (+ x 10)
+))
+
+(callback record ((param digit c-int) (param data Calls)) Unit (
+    (push (. data seen) digit)
+))
+
+(fn main () Unit (
+    (let calls (Calls 0 (array)))
+    (println "{} {}" (apply-twice (c-function add-ten) 1 calls) (. calls count))
+    (each-digit 90210 (c-function record) calls)
+    (println "{}" (. calls seen))
+    ; still an ordinary ovo function too
+    (println "{} {}" (add-ten 5 calls) (c-function record))
+))

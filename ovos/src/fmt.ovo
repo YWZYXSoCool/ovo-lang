@@ -1,0 +1,249 @@
+; ovos fmt: formatting ovo source files.
+;
+; The formatter keeps the line breaks the author chose and every comment,
+; and normalizes the rest:
+;   - indentation: a line is indented 4 columns deeper than the line that
+;     opened the innermost list still open at its start; a line starting
+;     with ')' is indented like the line that opened the list it closes;
+;   - within a line, tokens are separated by one space, with none after '('
+;     or before ')'; a trailing comment keeps its distance from the code
+;     (at least one space);
+;   - trailing whitespace is removed, runs of blank lines become one blank
+;     line, blank lines at the start and end are dropped, and a non-empty
+;     file ends with a newline.
+; The lines inside a string literal that spans lines are kept as they are.
+; The result is read back and compared with the input's syntax tree, so
+; formatting never changes what a file means.
+
+(import "@std/io.ovo" io)
+(import "@std/sexpr.ovo" _ *)
+(import "@std/strings.ovo" strs)
+(import "@std/syntax.ovo" _ *)
+(import "resolve.ovo" _ (die))
+(import "@std/macros.ovo" _ (when unless return-if return-unless each-index each inc! dec!))
+
+(struct Formatter (
+    ; for each list still open: the indentation of the line that opened it
+    (field stack (array int))
+    ; the previous line ended inside a string literal
+    (field in-string bool)
+    (field lines (array string))
+    ; a blank line is due before the next non-blank line
+    (field blank bool)))
+
+(fn spaces ((param count int)) string ((strs.repeat " " count)))
+
+(fn delimiter? ((param ch string)) bool (
+    (or (= ch "(") (= ch ")") (= ch "\"") (= ch ";") (whitespace? ch))
+))
+
+; The index of the '"' that closes a string literal whose contents start at
+; `start`, or -1 when the literal goes on past the end of the line.
+(fn string-end ((param cs (array string)) (param start int)) int (
+    (let index start)
+    (while (< index (len cs))
+        (let ch (at cs index))
+        (return-if (= ch "\"") index)
+        (set index (+ index (if (= ch "\\") 2 1))))
+    -1
+))
+
+(fn leading-spaces ((param cs (array string))) int (
+    (let index 0)
+    (while (and (< index (len cs)) (whitespace? (at cs index))) (inc! index))
+    index
+))
+
+; cs[start..] without trailing whitespace, as a string.
+(fn rest-trimmed ((param cs (array string)) (param start int)) string (
+    (let end (len cs))
+    (while (and (> end start) (whitespace? (at cs (- end 1)))) (dec! end))
+    (join (slice cs start end) "")
+))
+
+; Appends a token of `kind` ("(", ")" or "x" for an atom or a string) after
+; one of kind `previous` ("" at the start of the line).
+(fn add-token ((param parts (array string)) (param previous string) (param kind string) (param token string)) Unit (
+    (when (and (not (= previous "")) (not (= previous "(")) (not (= kind ")")))
+        (push parts " "))
+    (push parts token)
+))
+
+(fn format-line ((param f Formatter) (param line string)) Unit (
+    (let cs (chars line))
+    (let parts (array string) (array))
+    (let index 0)
+    ; the indentation lists opened on this line remember
+    (let indent 0)
+    (let previous "")
+    (if (. f in-string)
+        (do
+            ; the rest of a string literal from an earlier line, kept as is
+            (let end (string-end cs 0))
+            (return-if (< end 0) (push (. f lines) line))
+            (set-field f in-string false)
+            (push parts (join (slice cs 0 (+ end 1)) ""))
+            (set indent (leading-spaces cs))
+            (set index (+ end 1))
+            (set previous "x")
+        )
+        (do
+            (set index (leading-spaces cs))
+            (return-if (= index (len cs)) (set-field f blank (> (len (. f lines)) 0)))
+            (when (. f blank) (push (. f lines) ""))
+            (set-field f blank false)
+            (let depth (len (. f stack)))
+            (when (> depth 0)
+                (set indent
+                    (+ (at (. f stack) (- depth 1)) (if (= (at cs index) ")") 0 4))))
+            (push parts (spaces indent))
+        ))
+    ; whitespace since the previous token
+    (let gap 0)
+    (while (< index (len cs))
+        (let ch (at cs index))
+        (if (whitespace? ch)
+            (do
+                (inc! gap)
+                (inc! index)
+            )
+            (do
+                (match ch
+                    (case ";"
+                        (unless (= previous "") (push parts (spaces (max gap 1))))
+                        (push parts (rest-trimmed cs index))
+                        (set index (len cs)))
+                    (case "("
+                        (add-token parts previous "(" "(")
+                        (push (. f stack) indent)
+                        (set previous "(")
+                        (inc! index))
+                    (case ")"
+                        (add-token parts previous ")" ")")
+                        (let depth (len (. f stack)))
+                        (when (> depth 0) (remove (. f stack) (- depth 1)))
+                        (set previous ")")
+                        (inc! index))
+                    (case "\""
+                        (let end (string-end cs (+ index 1)))
+                        (if (< end 0)
+                            (do
+                                ; continues on the next line: keep the rest verbatim
+                                (add-token parts previous "x" (join (slice cs index (len cs)) ""))
+                                (set-field f in-string true)
+                                (set index (len cs))
+                            )
+                            (do
+                                (add-token parts previous "x" (join (slice cs index (+ end 1)) ""))
+                                (set index (+ end 1))
+                            ))
+                        (set previous "x"))
+                    (else
+                        (let start index)
+                        (while (and (< index (len cs)) (not (delimiter? (at cs index))))
+                            (inc! index))
+                        (add-token parts previous "x" (join (slice cs start index) ""))
+                        (set previous "x"))
+                )
+                (set gap 0)
+            ))
+    )
+    (push (. f lines) (join parts ""))
+))
+
+; `source` formatted; it must read without errors (see read-text).
+(export (fn format-text ((param source string)) string (
+    (let f (Formatter (array) false (array) false))
+    (let lines (split source "\n"))
+    (each-index index (len lines)
+        (format-line f (at lines index)))
+    (if (= (len (. f lines)) 0) "" (+ (join (. f lines) "\n") "\n"))
+)))
+
+(fn same-syntax? ((param a Syntax) (param b Syntax)) bool (
+    (match a
+        (case Atom (name loc) (and (atom? b) (= (text-of b) name)))
+        (case Str (value loc) (and (string-node? b) (= (text-of b) value)))
+        (case List (items loc) (and (list-node? b) (same-forms? items (items-of b)))))
+))
+
+(fn same-forms? ((param a (array Syntax)) (param b (array Syntax))) bool (
+    (return-if (not (= (len a) (len b))) false)
+    (each-index index (len a)
+        (return-unless (same-syntax? (at a index) (at b index)) false))
+    true
+))
+
+(fn same-reading? ((param a ReadResult) (param b ReadResult)) bool (
+    (match a
+        (case Read (forms)
+            (match b
+                (case Read (others) (same-forms? forms others))
+                (else false)))
+        (else false))
+))
+
+; 0: already formatted; 1: reformatted (with `check`: would be, and the
+; path is printed); 2: an error, reported.
+(fn format-file ((param file string) (param check bool)) int (
+    (when (not (io.file-exists? file))
+        (eprintln "error: {}: no such file" file)
+        (return 2))
+    (let source (io.read-file file))
+    (let before (read-text source))
+    (match before
+        (case ReadError (message line col)
+            (eprintln "error: {}:{}:{}: {}" file line col message)
+            (return 2))
+        (else unit))
+    (let formatted (format-text source))
+    (return-if (= formatted source) 0)
+    (when (not (same-reading? before (read-text formatted)))
+        (eprintln "error: {}: formatting would change its meaning (a bug in ovos fmt); left unchanged"
+            file)
+        (return 2))
+    (if check (println "{}" file) (io.write-file file formatted))
+    1
+))
+
+; The package's files: ovos.ovo and every .ovo file under src/, sorted.
+(fn package-files () (array string) (
+    (when (not (io.file-exists? "ovos.ovo"))
+        (die "could not find ovos.ovo; run `ovos fmt` in a package or name the files")
+    )
+    (io.run-process "mkdir" (array "-p" "target"))
+    (let out "target/ovos-fmt-files")
+    (let status
+        (io.run-process "sh"
+            (array "-c" "if [ -d src ]; then find src -type f -name '*.ovo' | LC_ALL=C sort; fi > \"$0\""
+                out)))
+    (unless (= status 0) (die "listing the files under src/ failed"))
+    (let files (array string) (array "ovos.ovo"))
+    (let found (io.read-lines out))
+    (io.remove-file out)
+    (each-index index (len found)
+        (push files (at found index)))
+    files
+))
+
+; ovos fmt [--check] [<file>...]: formats the named files, or the package's.
+; With --check, nothing is written: the files that would change are printed
+; and the exit status is 1 when there are any.
+(export (fn run-fmt ((param args (array string))) Unit (
+    (let check false)
+    (let files (array string) (array))
+    (each arg args
+        (if (= arg "--check")
+            (set check true)
+            (if (strs.starts-with arg "-")
+                (die (+ "unknown option " arg " for fmt\nusage: ovos fmt [--check] [<file>...]"))
+                (push files arg))))
+    (when (= (len files) 0) (set files (package-files)))
+    (let changed 0)
+    (let failed 0)
+    (each-index index (len files)
+        (let status (format-file (at files index) check))
+        (when (= status 1) (inc! changed))
+        (when (= status 2) (inc! failed)))
+    (when (or (> failed 0) (and check (> changed 0))) (exit 1))
+)))

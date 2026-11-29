@@ -1,0 +1,50 @@
+; Function types, lambdas, captures and function values.
+(struct Counter ((field n int)))
+
+(fn map-ints ((param items (array int)) (param f (fn (int) int))) (array int) (
+    (let out (array int) (array))
+    (let i 0)
+    (while (< i (len items))
+        (push out (f (at items i)))
+        (set i (+ i 1)))
+    out
+))
+
+(fn make-adder ((param k int)) (fn (int) int) (
+    (lambda ((param x int)) int ((+ x k)))
+))
+
+(fn compose ((param f (fn (int) int)) (param g (fn (int) int))) (fn (int) int) (
+    (lambda ((param x int)) int ((g (f x))))
+))
+
+(fn double ((param x int)) int ((* x 2)))
+
+(fn factorial ((param n int)) int ((if (<= n 1) 1 (* n (factorial (- n 1))))))
+
+(fn main () Unit (
+    (let add5 (make-adder 5))
+    (println "{} {}" (add5 1) (map-ints (array 1 2 3) add5))
+    (println "{}" (map-ints (array 1 2 3) double))
+    (println "{}" ((compose add5 double) 10))
+    ; captures are copies; arrays and structs are shared references
+    (let base 10)
+    (let shift (lambda ((param x int)) int ((+ x base))))
+    (set base 1000)
+    (let c (Counter 0))
+    (let tick (lambda () Unit ((set-field c n (+ (. c n) 1)))))
+    (tick)
+    (tick)
+    (println "{} {}" (shift 1) (. c n))
+    ; nested lambdas capture through the enclosing one
+    (let outer 3)
+    (let curry (lambda ((param a int)) (fn (int) int) ((lambda ((param b int)) int ((+ a b outer))))))
+    (println "{}" ((curry 1) 2))
+    (let fs (array (fn (int) int)) (array add5 double factorial))
+    (println "{} {}" (map-ints (array 5) (at fs 2)) fs)
+    (println "{} {} {}" (= add5 add5) (= add5 double) (= double double))
+    (let early (lambda ((param x int)) string (
+        (if (< x 0) (return "negative") unit)
+        "non-negative")))
+    (println "{} {}" (early -1) (early 3))
+))

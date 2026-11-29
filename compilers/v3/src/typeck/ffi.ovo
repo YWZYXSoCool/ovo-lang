@@ -1,0 +1,123 @@
+; C types for external functions, C structs and callbacks
+; (docs/modules.md 6.2, 6.3).
+;
+; In a decl that is not bound to a builtin, parameter and result types may
+; be C types. Ovo code sees them as int, float, bool or string; calls
+; convert at the boundary: integers are range checked and narrowed (results
+; widened), c-float is rounded to and from float, c-string passes the
+; string's NUL-terminated bytes and copies a returned `char *`. The sizes
+; are those of x86-64 Linux (LP64), the only target.
+
+(import "types.ovo" _ *)
+(import "@std/macros.ovo" _ (return-if return-unless each-index))
+
+(export (struct CType (
+    (field name string)
+    ; "int", "float", "bool" or "string"
+    (field kind string)
+    ; LLVM type of the C value
+    (field ll string)
+    (field signed bool)
+    ; for integers narrower than 64 bits (and unsigned 64-bit ones, whose
+    ; arguments must not be negative): the range an ovo int must be in
+    (field checked bool)
+    (field low int)
+    (field high int)
+)))
+
+(fn int-type ((param name string) (param bits int) (param signed bool)) CType (
+    (let ll (+ "i" (str bits)))
+    (return-if (= bits 64)
+        (if signed
+            (CType name "int" ll true false 0 0)
+            (CType name "int" ll false true 0 9223372036854775807)))
+    (let span (match bits (case 8 256) (case 16 65536) (else 4294967296)))
+    (if signed
+        (CType name "int" ll true true (- 0 (/ span 2)) (- (/ span 2) 1))
+        (CType name "int" ll false true 0 (- span 1)))
+))
+
+(export (fn c-types () (array CType) (
+    (array
+        (int-type "c-char" 8 true)
+        (int-type "c-schar" 8 true)
+        (int-type "c-uchar" 8 false)
+        (int-type "c-short" 16 true)
+        (int-type "c-ushort" 16 false)
+        (int-type "c-int" 32 true)
+        (int-type "c-uint" 32 false)
+        (int-type "c-long" 64 true)
+        (int-type "c-ulong" 64 false)
+        (int-type "c-longlong" 64 true)
+        (int-type "c-ulonglong" 64 false)
+        (int-type "c-size" 64 false)
+        (int-type "c-ssize" 64 true)
+        (int-type "c-int8" 8 true)
+        (int-type "c-int16" 16 true)
+        (int-type "c-int32" 32 true)
+        (int-type "c-int64" 64 true)
+        (int-type "c-uint8" 8 false)
+        (int-type "c-uint16" 16 false)
+        (int-type "c-uint32" 32 false)
+        (int-type "c-uint64" 64 false)
+        (CType "c-float" "float" "float" true false 0 0)
+        (CType "c-double" "float" "double" true false 0 0)
+        (CType "c-bool" "bool" "i1" false false 0 0)
+        (CType "c-string" "string" "ptr" false false 0 0)
+        ; a C function pointer: (c-function callback-name)
+        (CType "c-function" "function" "ptr" false false 0 0)
+        ; internal: an opaque type or C struct, passed as its pointer (not a
+        ; name programs can write; see pointer-c-type)
+        (CType "c-pointer" "pointer" "ptr" false false 0 0))
+)))
+
+; The C type named `name`; its name is "" when there is none.
+(export (fn find-c-type ((param name string)) CType (
+    (let all (c-types))
+    (each-index index (len all)
+        (return-if (= (. (at all index) name) name) (at all index))
+    )
+    (CType "" "" "" false false 0 0)
+)))
+
+(export (fn c-type? ((param name string)) bool (
+    (let c (find-c-type name))
+    (and (not (= (. c name) "")) (not (= (. c kind) "pointer")))
+)))
+
+; The ovo type ovo code uses for C type `name`.
+(export (fn c-type-ty ((param name string)) Ty (
+    (match (. (find-c-type name) kind)
+        (case "int" (TyInt))
+        (case "float" (TyFloat))
+        (case "bool" (TyBool))
+        (case "function" (TyStruct "c-function"))
+        (else (TyString))
+    )
+)))
+
+; The C type of a field or parameter of ovo type `ty` that C sees as a
+; pointer as is: an opaque type or a C struct (by pointer), else "".
+(export (fn pointer-c-type ((param cx Checker) (param ty Ty)) string (
+    (match ty
+        (case TyStruct (name)
+            (let index (find-struct cx name))
+            (if (and (>= index 0) (not (= (. (at (. cx structs) index) kind) "")))
+                "c-pointer"
+                ""))
+        (else "")
+    )
+)))
+
+; Whether `name` is a valid C identifier (for (symbol "...")).
+(export (fn c-identifier? ((param name string)) bool (
+    (let items (chars name))
+    (return-if (= (len items) 0) false)
+    (each-index index (len items)
+        (let code (ord (at items index)))
+        (let letter (or (and (>= code 65) (<= code 90)) (and (>= code 97) (<= code 122)) (= code 95)))
+        (let digit (and (>= code 48) (<= code 57)))
+        (return-unless (or letter (and digit (> index 0))) false)
+    )
+    true
+)))

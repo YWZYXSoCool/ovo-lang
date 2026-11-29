@@ -1,0 +1,5 @@
+; helper is for the util package only; shout is for everyone.
+(export-package
+    (fn helper ((param s string)) string ((+ s "!"))))
+(export
+    (fn shout ((param s string)) string ((helper (upper s)))))

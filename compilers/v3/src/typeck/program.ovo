@@ -1,0 +1,448 @@
+; Type checking: definitions, signatures and the program.
+
+(import "../modules.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "types.ovo" _ *)
+(import "expr.ovo" _ *)
+(import "ffi.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if return-unless each-index each inc!))
+
+; The C type `ty` names in the signature of decl `function`, or "" (also
+; for definitions, where C types are an error reported by resolve-type).
+(fn decl-c-type ((param function FnDef) (param ty TypeX)) string (
+    (return-unless (or (. function declared) (. function is-callback)) "")
+    (type-c-name ty)
+))
+
+; The C type `ty` names, or "".
+(fn type-c-name ((param ty TypeX)) string (
+    (match ty
+        (case TName (name span) (if (c-type? name) name ""))
+        (else "")
+    )
+))
+
+; The C symbol of a callback's C entry point, or "" for other functions.
+(fn callback-symbol-of ((param function FnDef)) string (
+    (return-unless (. function is-callback) "")
+    (if (= (. function symbol) "") (extern-symbol-of (. function name)) (. function symbol))
+))
+
+(fn contains-nonempty ((param items (array string))) bool (
+    (each-index index (len items)
+        (return-unless (= (at items index) "") true)
+    )
+    false
+))
+
+; --- program --------------------------------------------------------------
+
+(fn struct-ref-names ((param ty TypeX) (param names (array string)) (param out (array string))) Unit (
+    (match ty
+        (case TArray (inner span) (struct-ref-names inner names out))
+        (case TName (name span) (when (contains names name) (push out name)))
+        ; a closure is a pointer: it does not contain the structs it mentions
+        (case TFn (params ret span) unit)
+    )
+))
+
+(fn has-cycle (
+    (param name string)
+    (param names (array string))
+    (param edges (array (array string)))
+    (param state (array int))
+) bool (
+    (let index (index-of names name))
+    (return-if (= (at state index) 1) true)
+    (return-if (= (at state index) 2) false)
+    (set-at state index 1)
+    (let targets (at edges index))
+    (each-index target-index (len targets)
+        (return-if (has-cycle (at targets target-index) names edges state) true)
+    )
+    (set-at state index 2)
+    false
+))
+
+(fn check-struct-recursion ((param cx Checker) (param program Program)) Unit (
+    (let names (array string) (array))
+    (let edges (array (array string)) (array))
+    (let state (array int) (array))
+    (each structure (. program structs)
+        (let refs (array string) (array))
+        ; fields of a C struct are C values or pointers, so it can refer to
+        ; itself (linked lists)
+        (when (= (. structure kind) "")
+            (each-index field-index (len (. structure fields))
+                (struct-ref-names
+                    (. (at (. structure fields) field-index) ty)
+                    (. cx struct-names)
+                    refs)
+            ))
+        (push names (. structure name))
+        (push edges refs)
+        (push state 0)
+    )
+    (each structure (. program structs)
+        (return-if (has-cycle (. structure name) names edges state)
+            (fail-at (. cx f) (. structure span)
+                (+ "struct '" (. structure name)
+                    "' is recursively defined; recursive struct types are not supported"))
+        )
+    )
+))
+
+(fn collect-definitions ((param cx Checker) (param program Program)) Unit (
+    (let f (. cx f))
+    (let fn-names (array string) (array))
+    (each function (. program fns)
+        (return-if (contains fn-names (. function name))
+            (fail-at f (. function span)
+                (+ "function '" (. function name) "' is defined more than once")))
+        (push fn-names (. function name))
+    )
+
+    (each structure (. program structs)
+        (let name (. structure name))
+        (let span (. structure span))
+        (return-if (primitive-type-name? name)
+            (fail-at f span
+                (+ "struct name '" name "' conflicts with the built-in type '" name "'")))
+        (return-if (contains (. cx struct-names) name)
+            (fail-at f span (+ "struct '" name "' is defined more than once")))
+        (push (. cx struct-names) name)
+        (return-if (contains fn-names name)
+            (fail-at f span (+ "name '" name "' is defined as both a function and a struct")))
+    )
+
+    (each enumeration (. program enums)
+        (let name (. enumeration name))
+        (let span (. enumeration span))
+        (return-if (primitive-type-name? name)
+            (fail-at f span
+                (+ "enum name '" name "' conflicts with the built-in type '" name "'")))
+        (return-if (contains (. cx enum-names) name)
+            (fail-at f span (+ "enum '" name "' is defined more than once")))
+        (push (. cx enum-names) name)
+        (return-if (contains fn-names name)
+            (fail-at f span (+ "name '" name "' is defined as both a function and an enum")))
+        (return-if (contains (. cx struct-names) name)
+            (fail-at f span (+ "name '" name "' is defined as both a struct and an enum")))
+    )
+
+    (each function (. program fns)
+        (let name (. function name))
+        (return-if (contains (. cx struct-names) name)
+            (fail-at f (. function span)
+                (+ "name '" name "' is defined as both a function and a struct")))
+        (return-if (contains (. cx enum-names) name)
+            (fail-at f (. function span)
+                (+ "name '" name "' is defined as both a function and an enum")))
+    )
+
+    ; C function pointers are a built-in opaque type
+    (push (. cx struct-names) "c-function")
+    (push (. cx structs) (StructInfo "c-function" (array) (array) "opaque" (array)))
+    (each structure (. program structs)
+        (let info (StructInfo (. structure name) (array) (array) (. structure kind) (array)))
+        (each field-def (. structure fields)
+            (return-if (contains (. info field-names) (. field-def name))
+                (fail-at f (. field-def span)
+                    (+ "struct '" (. structure name) "' has duplicate field '"
+                        (. field-def name) "'")))
+            (let c-name (if (= (. structure kind) "c") (type-c-name (. field-def ty)) ""))
+            (let ty (if (= c-name "") (resolve-type cx (. field-def ty)) (c-type-ty c-name)))
+            (return-if (bad? cx))
+            (push (. info field-names) (. field-def name))
+            (push (. info field-tys) ty)
+            (push (. info c-types) c-name)
+        )
+        (push (. cx structs) info)
+    )
+    ; a C struct field that is not of a C type must be a pointer C sees: an
+    ; opaque type or another C struct
+    (each structure (. program structs)
+        (when (= (. structure kind) "c")
+            (let info (at (. cx structs) (find-struct cx (. structure name))))
+            (each-index index (len (. info c-types))
+                (when (= (at (. info c-types) index) "")
+                    (let pointer (pointer-c-type cx (at (. info field-tys) index)))
+                    (return-if (= pointer "")
+                        (fail-at f (. (at (. structure fields) index) span)
+                            (+ "field '" (at (. info field-names) index) "' of C struct '"
+                                (short-name (. structure name))
+                                "' must have a C type, or an opaque or C struct type")))
+                    (set-at (. info c-types) index pointer)))))
+
+    (check-struct-recursion cx program)
+    (return-if (bad? cx))
+
+    (each enumeration (. program enums)
+        (let info (EnumInfo (. enumeration name) (array) (array)))
+        (each variant (. enumeration variants)
+            (let name (. variant name))
+            (return-if (contains (. info variant-names) name)
+                (fail-at f (. variant span)
+                    (+ "enum '" (. enumeration name) "' has duplicate variant '" name "'")))
+            (return-if (or
+                (contains fn-names name)
+                (contains (. cx struct-names) name)
+                (contains (. cx enum-names) name))
+                (fail-at f (. variant span)
+                    (+ "variant '" name "' conflicts with an existing definition name")))
+            (let payload (array Ty) (array))
+            (each-index payload-index (len (. variant payload))
+                (push payload (resolve-type cx (at (. variant payload) payload-index)))
+                (return-if (bad? cx))
+            )
+            (return-if (>= (find-ctor cx name) 0)
+                (fail-at f (. variant span)
+                    (+ "variant '" name "' is defined more than once across enums")))
+            (push (. cx ctors) (Ctor name (. enumeration name) payload))
+            (push (. info variant-names) name)
+            (push (. info payloads) payload)
+        )
+        (push (. cx enums) info)
+    )
+
+    (each function (. program fns)
+        (let param-names (array string) (array))
+        (let params (array Ty) (array))
+        ; C types of an external decl (see ffi.ovo)
+        (let c-params (array string) (array))
+        (each param-def (. function params)
+            (return-if (and (not (= (. param-def name) "_")) (contains param-names (. param-def name)))
+                (fail-at f (. param-def span)
+                    (+ "duplicate parameter '" (. param-def name) "'")))
+            (push param-names (. param-def name))
+            (let c-name (decl-c-type function (. param-def ty)))
+            (push c-params c-name)
+            (push params
+                (if (= c-name "") (resolve-type cx (. param-def ty)) (c-type-ty c-name)))
+            (return-if (bad? cx))
+        )
+        (let c-ret (decl-c-type function (. function ret)))
+        (let ret (if (= c-ret "") (resolve-type cx (. function ret)) (c-type-ty c-ret)))
+        (return-if (bad? cx))
+        (let symbol "")
+        (when (. function declared)
+            (let short (short-name (. function name)))
+            (return-if (= short "main")
+                (fail-at f (. function span) "'main' must be defined, not declared"))
+            (if (>= (builtin-arity short) 0)
+                (do
+                    (return-if (or (not (= (. function symbol) "")) (not (= c-ret ""))
+                        (contains-nonempty c-params))
+                        (fail-at f (. function span)
+                            (+ "declaration of builtin '" short
+                                "' cannot use C types or (symbol ...)")))
+                    (let builtin (builtin-signature short))
+                    (return-if (not (. builtin known))
+                        (fail-at f (. function span)
+                            (+ "builtin '" short
+                                "' cannot be declared: its type depends on its arguments")))
+                    (return-if (not (and (= params (. builtin params)) (= ret (. builtin ret))))
+                        (fail-at f (. function span)
+                            (+ "declaration of builtin '" short "' must have type "
+                                (show-signature (. builtin params) (. builtin ret))
+                                ", found " (show-signature params ret))))
+                )
+                (do
+                    (set symbol
+                        (if (= (. function symbol) "")
+                            (extern-symbol-of (. function name))
+                            (. function symbol)))
+                    (return-if (= symbol "")
+                        (fail-at f (. function span)
+                            (+ "external function '" short
+                                "' needs a name usable as a C symbol (no ? or !), or (symbol \"c_name\")")))
+                )))
+        (return-if (and (. function is-callback) (= (callback-symbol-of function) ""))
+            (fail-at f (. function span)
+                (+ "callback '" (short-name (. function name))
+                    "' needs a name usable as a C symbol (no ? or !)")))
+        (when (. function is-macro)
+            (check-macro-signature cx function params ret)
+            (return-if (bad? cx)))
+        (push (. cx fns)
+            (FnSig (. function name) params ret (. function span) symbol (. function is-macro) c-params
+                c-ret (callback-symbol-of function) (not (. function declared))))
+    )
+
+    (return-if (not (. cx require-main)))
+    (let main-index (find-fn cx "main"))
+    (return-if (< main-index 0)
+        (fail-anywhere f "missing entry function 'main'"))
+    (let main (at (. cx fns) main-index))
+    (let params-ok
+        (or
+            (= (len (. main params)) 0)
+            (and
+                (= (len (. main params)) 1)
+                (= (at (. main params) 0) (TyArray (TyString))))))
+    (when (or (not params-ok) (not (= (. main ret) (TyUnit))))
+        (fail-at f (. main span)
+            "entry function 'main' must take no parameters or a single (array string) parameter, and return Unit"))
+))
+
+; A macro takes Syntax parameters (the last may be (array Syntax), taking
+; the remaining arguments) and returns Syntax.
+(fn check-macro-signature ((param cx Checker) (param function FnDef) (param params (array Ty)) (param ret Ty)) Unit (
+    (let name (short-name (. function name)))
+    (return-if (= (. cx syntax-enum) "")
+        (fail-at (. cx f) (. function span)
+            (+ "macro '" name "' needs the Syntax type: import \"@std/syntax.ovo\"")))
+    (let syntax (TyEnum (. cx syntax-enum)))
+    (let index 0)
+    (let ok (= ret syntax))
+    (while (< index (len params))
+        (let last (= (+ index 1) (len params)))
+        (let param-ty (at params index))
+        (unless (or (= param-ty syntax) (and last (= param-ty (TyArray syntax))))
+            (set ok false))
+        (inc! index)
+    )
+    (unless ok
+        (fail-at (. cx f) (. function span)
+            (+ "macro '" name "' must take Syntax parameters (the last may be (array Syntax)) and return Syntax")))
+))
+
+(export (fn empty-checker ((param f Fail)) Checker (
+    (Checker f (array) (array) (array) (array) (array) (array) (array) (TyUnit) "" true (array) (array) 0)
+)))
+
+; Checks `program`, recording expression types in the AST, and returns the
+; checker's tables (signatures, struct and enum layouts) for the backend.
+(export (fn check-program ((param f Fail) (param program Program)) Checker (
+    (check-program-with f program "" true)
+)))
+
+; `syntax-enum` is the internal name of the Syntax enum (macro signatures);
+; `require-main` is false for compile-time programs.
+(export (fn check-program-with (
+    (param f Fail)
+    (param program Program)
+    (param syntax-enum string)
+    (param require-main bool)
+) Checker (
+    (let cx (empty-checker f))
+    (set-field cx syntax-enum syntax-enum)
+    (set-field cx require-main require-main)
+    (collect-definitions cx program)
+    (return-if (bad? cx) cx)
+    (each-index index (len (. program fns))
+        (check-function cx (at (. program fns) index))
+        (return-if (bad? cx) cx)
+    )
+    cx
+)))
+
+(fn check-function ((param cx Checker) (param function FnDef)) Unit (
+    (return-if (. function declared))
+    (let signature (at (. cx fns) (find-fn cx (. function name))))
+    (push-scope cx)
+    (let index 0)
+    (while (< index (len (. function params)))
+        (declare cx (. (at (. function params) index) name) (at (. signature params) index))
+        (inc! index)
+    )
+    (set-field cx ret (. signature ret))
+    (if (= (. signature ret) (TyUnit))
+        (do
+            (set index 0)
+            (while (< index (len (. function body)))
+                (check-expr cx (at (. function body) index) (WantAny))
+                (return-if (bad? cx))
+                (inc! index)
+            )
+        )
+        (do
+            (return-if (= (len (. function body)) 0)
+                (fail-at (. cx f) (. function span)
+                    (+ "function '" (. function name) "' must return a value of type "
+                        (show-ty (. signature ret)))))
+            (check-sequence cx (. function body) (WantTy (. signature ret)) (. function span))
+            unit
+        ))
+    (pop-scope cx)
+))
+
+(export (fn check-sequence ((param cx Checker) (param body (array Expr)) (param want Want) (param span Span)) Ty (
+    (return-if (= (len body) 0) (require cx (TyUnit) want span))
+    (each-index index (- (len body) 1)
+        (check-expr cx (at body index) (WantAny))
+        (return-if (bad? cx) (TyNever))
+    )
+    (check-expr cx (at body (- (len body) 1)) want)
+)))
+
+(fn check-args (
+    (param cx Checker)
+    (param args (array Expr))
+    (param tys (array Ty))
+) Unit (
+    (each-index index (len args)
+        (check-expr cx (at args index) (WantTy (at tys index)))
+        (return-if (bad? cx))
+    )
+))
+
+(export (fn check-call ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let fn-index (find-fn cx name))
+    (when (>= fn-index 0)
+        (let signature (at (. cx fns) fn-index))
+        (return-if (. signature is-macro)
+            (type-error cx span
+                (+ "'" (short-name name)
+                    "' is a macro; macros are expanded only in modules that import them"))
+        )
+        (return-if (not (= (len args) (len (. signature params))))
+            (type-error cx span
+                (+ "function '" name "' expects " (str (len (. signature params)))
+                    " argument(s), found " (str (len args)))))
+        (check-args cx args (. signature params))
+        (return (. signature ret)))
+    (let struct-index (find-struct cx name))
+    (when (>= struct-index 0)
+        (let info (at (. cx structs) struct-index))
+        (return-if (= (. info kind) "opaque")
+            (type-error cx span
+                (+ "opaque type '" (short-name name)
+                    "' cannot be constructed in ovo; its values come from C functions")))
+        (return-if (not (= (len args) (len (. info field-tys))))
+            (type-error cx span
+                (+ "struct '" name "' expects " (str (len (. info field-tys)))
+                    " field value(s), found " (str (len args)))))
+        (check-args cx args (. info field-tys))
+        (return (TyStruct name)))
+    (let ctor-index (find-ctor cx name))
+    (when (>= ctor-index 0)
+        (let ctor (at (. cx ctors) ctor-index))
+        (return-if (not (= (len args) (len (. ctor payload))))
+            (type-error cx span
+                (+ "variant '" name "' expects " (str (len (. ctor payload)))
+                    " payload value(s), found " (str (len args)))))
+        (check-args cx args (. ctor payload))
+        (return (TyEnum (. ctor enum-name))))
+    ; a local variable holding a closure (top-level names come first)
+    (match (lookup cx name)
+        (case Found (ty)
+            (match ty
+                (case TyFn (params ret)
+                    (lookup-use cx name)
+                    (return-if (not (= (len args) (len params)))
+                        (type-error cx span
+                            (+ "'" name "' expects " (str (len params)) " argument(s), found "
+                                (str (len args)))))
+                    (check-args cx args params)
+                    (return ret)
+                )
+                (else unit)
+            )
+        )
+        (case Missing () unit)
+    )
+    (type-error cx span (+ "undefined function, struct or enum variant '" name "'"))
+)))

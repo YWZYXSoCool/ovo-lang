@@ -1,0 +1,16 @@
+when: one form
+when: several forms
+unless
+cond: negative zero positive
+cond without else
+return-if: 8 -1
+checked
+each: 28
+0:3 1:8 2:5 3:12 
+times, inc!, dec!: 2
+growing: [1, 2, 3]
+push-all!: [3, 8, 5, 12, 100]
+push-all! strings: ["a", "bb", "ccc", "d", "e"]
+index-where: 1 -1
+any?: true false
+all?: true false true

@@ -1,0 +1,280 @@
+; Surface: literal atoms and node helpers.
+
+(import "../syntax.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "ast.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if each-index each))
+
+; ---------------------------------------------------------------------------
+; Literal atoms.
+; ---------------------------------------------------------------------------
+
+(export (enum AtomLit (
+    (case LitNone)
+    (case LitUnit)
+    (case LitBool bool)
+    (case LitInt int)
+    (case LitFloat float)
+)))
+
+(enum Digits (
+    (case DigitsOk string)
+    (case DigitsBad)
+))
+
+(fn invalid-number ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (fail-at f span (+ "invalid number literal '" text "'"))
+    (LitNone)
+))
+
+(fn number-out-of-range ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (fail-at f span (+ "integer literal '" text "' is out of range"))
+    (LitNone)
+))
+
+(fn looks-numeric? ((param text string)) bool (
+    (let items (chars text))
+    (return-if (= (len items) 0) false)
+    (let index 0)
+    (when (or (= (at items 0) "+") (= (at items 0) "-")) (set index 1))
+    (return-if (>= index (len items)) false)
+    (let ch (at items index))
+    (return-if (ascii-digit? ch) true)
+    (and
+        (= ch ".")
+        (< (+ index 1) (len items))
+        (ascii-digit? (at items (+ index 1))))
+))
+
+(fn clean-digits ((param text string) (param radix int)) Digits (
+    (let cleaned (array string) (array))
+    (let previous-digit false)
+    (let items (chars text))
+    (each ch items
+        (if (= ch "_")
+            (if previous-digit (set previous-digit false) (return (DigitsBad)))
+            (do
+                (let value (digit-value ch))
+                (if (and (>= value 0) (< value radix))
+                    (do
+                        (push cleaned ch)
+                        (set previous-digit true)
+                    )
+                    (return (DigitsBad)))
+            )
+        )
+    )
+    (if previous-digit (DigitsOk (join cleaned "")) (DigitsBad))
+))
+
+; Accumulates already-validated digits in the negative range so that
+; -9223372036854775808 is representable, reporting overflow without ever
+; overflowing.
+(fn accumulate-int (
+    (param f Fail)
+    (param text string)
+    (param digits string)
+    (param radix int)
+    (param negative bool)
+    (param span Span)
+) AtomLit (
+    (let minimum -9223372036854775808)
+    (let value 0)
+    (let items (chars digits))
+    (each-index index (len items)
+        (let digit (digit-value (at items index)))
+        (return-if (< value (/ (+ minimum digit) radix))
+            (number-out-of-range f text span))
+        (set value (- (* value radix) digit))
+    )
+    (if negative
+        (LitInt value)
+        (if (= value minimum)
+            (number-out-of-range f text span)
+            (LitInt (- value))))
+))
+
+(fn parse-radix-integer (
+    (param f Fail)
+    (param text string)
+    (param digits string)
+    (param radix int)
+    (param negative bool)
+    (param span Span)
+) AtomLit (
+    (match (clean-digits digits radix)
+        (case DigitsOk (cleaned) (accumulate-int f text cleaned radix negative span))
+        (case DigitsBad () (invalid-number f text span))
+    )
+))
+
+(fn parse-decimal (
+    (param f Fail)
+    (param text string)
+    (param body string)
+    (param negative bool)
+    (param span Span)
+) AtomLit (
+    (let exponent-index (index-of-char body "e"))
+    (when (< exponent-index 0) (set exponent-index (index-of-char body "E")))
+    (let has-exponent (>= exponent-index 0))
+    (let mantissa body)
+    (let exponent "")
+    (when has-exponent
+        (set mantissa (take-chars body exponent-index))
+        (set exponent (drop-chars body (+ exponent-index 1))))
+    (let dot-index (index-of-char mantissa "."))
+    (let has-dot (>= dot-index 0))
+    (let integer-part mantissa)
+    (let fraction-part "")
+    (when has-dot
+        (set integer-part (take-chars mantissa dot-index))
+        (set fraction-part (drop-chars mantissa (+ dot-index 1))))
+    (let integer-digits "0")
+    (unless (and has-dot (= integer-part ""))
+        (match (clean-digits integer-part 10)
+            (case DigitsOk (digits) (set integer-digits digits))
+            (case DigitsBad () (return (invalid-number f text span)))
+        ))
+    (let fraction-digits "")
+    (when (and has-dot (not (= fraction-part "")))
+        (match (clean-digits fraction-part 10)
+            (case DigitsOk (digits) (set fraction-digits digits))
+            (case DigitsBad () (return (invalid-number f text span)))
+        ))
+    (let exponent-negative false)
+    (let exponent-digits "")
+    (when has-exponent
+        (let exponent-body exponent)
+        (if (starts-with exponent "-")
+            (do
+                (set exponent-negative true)
+                (set exponent-body (drop-chars exponent 1))
+            )
+            (when (starts-with exponent "+")
+                (set exponent-body (drop-chars exponent 1))))
+        (match (clean-digits exponent-body 10)
+            (case DigitsOk (digits) (set exponent-digits digits))
+            (case DigitsBad () (return (invalid-number f text span)))
+        ))
+    (if (or has-dot has-exponent)
+        (do
+            (let parts (array string) (array))
+            (when negative (push parts "-"))
+            (push parts integer-digits)
+            (when has-dot
+                (push parts ".")
+                (push parts (if (= fraction-digits "") "0" fraction-digits)))
+            (when has-exponent
+                (push parts "e")
+                (when exponent-negative (push parts "-"))
+                (push parts exponent-digits))
+            (LitFloat (parse-float (join parts "")))
+        )
+        (accumulate-int f text integer-digits 10 negative span))
+))
+
+(fn parse-number ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (let negative false)
+    (let body text)
+    (if (starts-with text "-")
+        (do
+            (set negative true)
+            (set body (drop-chars text 1))
+        )
+        (when (starts-with text "+") (set body (drop-chars text 1))))
+    (let prefixes (array "0x" "0X" "0o" "0O" "0b" "0B"))
+    (let radixes (array 16 16 8 8 2 2))
+    (each-index index (len prefixes)
+        (return-if (starts-with body (at prefixes index))
+            (parse-radix-integer f text (drop-chars body 2) (at radixes index) negative span))
+    )
+    (parse-decimal f text body negative span)
+))
+
+(export (fn parse-literal-atom ((param f Fail) (param text string) (param span Span)) AtomLit (
+    (match text
+        (case "unit" (return (LitUnit)))
+        (case "true" (return (LitBool true)))
+        (case "false" (return (LitBool false)))
+        (else unit)
+    )
+    (if (looks-numeric? text) (parse-number f text span) (LitNone))
+)))
+
+; ---------------------------------------------------------------------------
+; Node helpers.
+; ---------------------------------------------------------------------------
+
+(export (fn list-node? ((param node Node)) bool (
+    (match (. node kind)
+        (case NodeList (items) true)
+        (else false)
+    )
+)))
+
+(export (fn list-items ((param node Node)) (array Node) (
+    (match (. node kind)
+        (case NodeList (items) items)
+        (else (array))
+    )
+)))
+
+; Text of an atom node, or "" (atoms are never empty).
+(export (fn atom-text ((param node Node)) string (
+    (match (. node kind)
+        (case NodeAtom (text) text)
+        (else "")
+    )
+)))
+
+(export (fn atom-name ((param f Fail) (param node Node) (param what string)) string (
+    (match (. node kind)
+        (case NodeAtom (text) text)
+        (else
+            (fail-at f (. node span) (+ "expected " what))
+            "")
+    )
+)))
+
+(export (fn validate-name ((param f Fail) (param name string) (param span Span) (param what string)) Unit (
+    (let items (chars name))
+    (return-if (= (len items) 0)
+        (fail-at f span (+ what " name cannot be empty")))
+    (let first (at items 0))
+    (return-if (not (or (ascii-letter? first) (= first "_")))
+        (fail-at f span
+            (+ what " name '" name "' must start with an ASCII letter or underscore")))
+    (each ch items
+        (return-if (not (or (ascii-letter? ch) (ascii-digit? ch) (contains (array "_" "-" "?" "!") ch)))
+            (fail-at f span
+                (+ what " name '" name "' contains an invalid character '" ch "'")))
+    )
+    (return-if (contains (array "unit" "true" "false") name)
+        (fail-at f span (+ "'" name "' is a literal, not a valid " what " name")))
+    (when (reserved-name? name)
+        (fail-at f span (+ "'" name "' is reserved and cannot be used as a " what " name")))
+)))
+
+; Like validate-name, but also accepts `_`, which discards the binding.
+(export (fn validate-binding-name ((param f Fail) (param name string) (param span Span) (param what string)) Unit (
+    (unless (= name "_") (validate-name f name span what))
+)))
+
+(export (fn require-arity (
+    (param f Fail)
+    (param span Span)
+    (param items (array Node))
+    (param expected int)
+    (param form string)
+) bool (
+    (if (= (len items) expected)
+        true
+        (do
+            (fail-at f span
+                (+ form " expects " (str (- expected 1)) " argument(s), found "
+                    (str (- (len items) 1))))
+            false
+        ))
+)))

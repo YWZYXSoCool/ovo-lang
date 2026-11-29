@@ -1,0 +1,7 @@
+(import "lib.ovo" lib)
+(fn main () Unit (
+    (let s (lib.Span 3 10))
+    (let t (lib.Tally 0))
+    (lib.repeat 4 (c-function lib.bump) t)
+    (println "{} {} {}" s (lib.span-length s) (. t n))
+))

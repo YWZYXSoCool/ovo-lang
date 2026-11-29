@@ -1,0 +1,79 @@
+; Diagnostics state and string helpers shared by every pass.
+
+(import "@std/strings.ovo" text)
+(import "syntax.ovo" _ *)
+(import "@std/macros.ovo" _ (unless return-if each-index))
+
+; ---------------------------------------------------------------------------
+; Diagnostics shared by surface and typeck.
+;
+; Mirrors the Rust `Result<_, Error>` flow: the first failure is recorded and
+; every caller returns a placeholder value as soon as `failed` is set, so the
+; reported error is the same one the Rust front end stops at.
+; ---------------------------------------------------------------------------
+
+(export (struct Fail (
+    (field failed bool)
+    (field located bool)
+    (field message string)
+    (field span Span)
+)))
+
+(export (fn new-fail () Fail (
+    (Fail false false "" (Span 0 0))
+)))
+
+(export (fn fail-at ((param f Fail) (param span Span) (param message string)) Unit (
+    (unless (. f failed)
+        (set-field f failed true)
+        (set-field f located true)
+        (set-field f message message)
+        (set-field f span span)
+    )
+)))
+
+(export (fn fail-anywhere ((param f Fail) (param message string)) Unit (
+    (unless (. f failed)
+        (set-field f failed true)
+        (set-field f located false)
+        (set-field f message message)
+    )
+)))
+
+; ---------------------------------------------------------------------------
+; String helpers.
+; ---------------------------------------------------------------------------
+
+(export (fn take-chars ((param text string) (param count int)) string (
+    (text.substring text 0 count)
+)))
+
+(export (fn drop-chars ((param text string) (param count int)) string (
+    (text.substring text count (len text))
+)))
+
+(export (fn index-of-char ((param text string) (param ch string)) int (
+    (text.index-of text ch)
+)))
+
+(export (fn index-of ((param items (array string)) (param item string)) int (
+    (each-index index (len items)
+        (return-if (= (at items index) item) index)
+    )
+    -1
+)))
+
+(export (fn ascii-digit? ((param ch string)) bool ((text.ascii-digit? ch))))
+
+(export (fn ascii-letter? ((param ch string)) bool ((text.ascii-letter? ch))))
+
+; Value of an ASCII hexadecimal digit, or -1.
+(export (fn digit-value ((param ch string)) int (
+    (if (= (len ch) 1)
+        (do
+            (let index (index-of-char "0123456789abcdefABCDEF" ch))
+            (if (< index 16) index (- index 6))
+        )
+        -1
+    )
+)))

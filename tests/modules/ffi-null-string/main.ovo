@@ -1,0 +1,2 @@
+(decl nothing () c-string)
+(fn main () Unit ((println "{}" (nothing))))

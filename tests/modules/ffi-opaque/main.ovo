@@ -1,0 +1,21 @@
+; An opaque C type: made and used only through C functions.
+(opaque Counter)
+(decl counter-new () Counter)
+(decl counter-add ((param c Counter) (param n c-int)) Unit)
+(decl counter-total ((param c Counter)) c-long)
+(decl counter-none () Counter)
+
+(struct Holder ((field label string) (field counter Counter)))
+
+(fn main () Unit (
+    (let c (counter-new))
+    (counter-add c 5)
+    (counter-add c 37)
+    (let h (Holder "kept" c))
+    (counter-add (. h counter) 1)
+    (println "{} {}" (counter-total c) h)
+    (let other (counter-new))
+    (println "{} {} {}" (= c (. h counter)) (= c other) (array c other))
+    (let none (counter-none))
+    (println "{} {} {}" (null? c) (null? none) none)
+))

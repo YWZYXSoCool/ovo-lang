@@ -1,0 +1,14 @@
+; Type checking (mirrors src/typeck.rs).
+;
+; The implementation is in typeck/; this module re-exports its interface.
+
+(import "typeck/types.ovo" _ *)
+(import "typeck/program.ovo" _ *)
+(import "typeck/expr.ovo" _ *)
+(import "typeck/match.ovo" _ *)
+(import "typeck/builtins.ovo" _ *)
+(import "typeck/ffi.ovo" _ *)
+
+(export Ty show-ty never? FnSig StructInfo EnumInfo Ctor Scope Checker find-fn find-struct
+    find-enum find-ctor empty-checker check-program check-program-with element-type CType
+    find-c-type c-type? c-identifier?)

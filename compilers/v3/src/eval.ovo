@@ -1,0 +1,19 @@
+; Compile-time interpreter: evaluates the type-checked AST to run macros.
+;
+; Semantics follow the reference interpreter (src/interp.rs): reference
+; semantics for arrays and structs, checked integer arithmetic, structural
+; equality, the same display and the same runtime error messages. Builtins
+; run in the host (this compiler, itself an ovo program) after the
+; interpreter has ruled out every way they could fail, so a failing macro
+; becomes a diagnostic instead of a crashed compiler. Input and output
+; (files, processes, print, exit) are not available: expansion depends only
+; on the source.
+;
+; The implementation is in eval/; this module re-exports its interface.
+
+(import "eval/machine.ovo" _ *)
+(import "eval/expr.ovo" _ *)
+(import "eval/builtins.ovo" _ *)
+
+(export reset-machine Value HeapObj EvalScope Machine new-machine values-equal show-value eval-expr
+    call-function alloc-struct heap-items int-value string-value)

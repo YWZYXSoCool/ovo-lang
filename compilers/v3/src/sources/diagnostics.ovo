@@ -1,0 +1,53 @@
+; Rendering diagnostics (mirrors src/error.rs).
+
+(import "@std/paths.ovo" paths)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "load.ovo" _ *)
+(import "@std/macros.ovo" _ (unless return-if each-index))
+
+; ---------------------------------------------------------------------------
+; Rendering diagnostics (mirrors src/error.rs).
+; ---------------------------------------------------------------------------
+
+; Splits like Rust's `str::lines`: "\n" or "\r\n" endings, no trailing empty
+; line.
+(fn source-lines ((param source string)) (array string) (
+    (let pieces (split source "\n"))
+    (let lines (array string) (array))
+    (each-index index (len pieces)
+        (let piece (at pieces index))
+        (if (< (+ index 1) (len pieces))
+            (push lines
+                (if (ends-with piece "\r") (take-chars piece (- (len piece) 1)) piece))
+            (unless (= piece "") (push lines piece)))
+    )
+    lines
+))
+
+(fn snippet ((param source string) (param span Span)) string (
+    (let lines (source-lines source))
+    (return-if (or (< (. span line) 1) (> (. span line) (len lines))) "")
+    (let text (at lines (- (. span line) 1)))
+    (let items (chars text))
+    (let target (- (min (. span col) (+ (len items) 1)) 1))
+    (let parts (array string) (array text "\n"))
+    (each-index index target
+        (push parts (if (= (at items index) "\t") "\t" " "))
+    )
+    (push parts "^\n")
+    (join parts "")
+))
+
+(export (fn render-compile-error ((param sources Sources) (param f Fail)) string (
+    (if (. f located)
+        (do
+            (let file (span-file (. f span)))
+            (let line (span-line (. f span)))
+            (+ (at (. sources paths) file) ":" (str line) ":" (str (. (. f span) col))
+                ": error: " (. f message) "\n"
+                (snippet (at (. sources texts) file) (Span line (. (. f span) col))))
+        )
+        (+ (at (. sources paths) 0) ": error: " (. f message) "\n"))
+)))

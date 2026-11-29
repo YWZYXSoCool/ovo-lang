@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-const CURRENT: &str = "v2";
+const CURRENT: &str = "v3";
 
 fn run(ovoc: &Path, args: &[&str]) -> Output {
     Command::new(ovoc)

@@ -1,0 +1,3 @@
+43 Holder("kept", <Counter>)
+true false [<Counter>, <Counter>]
+false true <Counter null>

@@ -1,0 +1,131 @@
+; Printing source back from syntax trees (the `expand` command).
+
+(import "@std/strings.ovo" text)
+(import "syntax.ovo" _ *)
+(import "util.ovo" _ *)
+(import "surface.ovo" _ *)
+(import "sources.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if each-index inc!))
+
+(fn line-width () int (96))
+
+(fn spaces ((param count int)) string ((text.repeat " " count)))
+
+; A string literal the lexer reads back as `text`.
+(fn string-literal-text ((param text string)) string (
+    (let parts (array string) (array "\""))
+    (let items (chars text))
+    (each-index index (len items)
+        (push parts
+            (match (at items index)
+                (case "\n" "\\n")
+                (case "\t" "\\t")
+                (case "\r" "\\r")
+                (case "\\" "\\\\")
+                (case "\"" "\\\"")
+                (else (at items index))
+            )))
+    (push parts "\"")
+    (join parts "")
+))
+
+(fn flat ((param node Node)) string (
+    (match (. node kind)
+        (case NodeAtom (text) text)
+        (case NodeStr (text) (string-literal-text text))
+        (case NodeList (items)
+            (let parts (array string) (array))
+            (each-index index (len items) (push parts (flat (at items index))))
+            (+ "(" (join parts " ") ")")
+        )
+    )
+))
+
+; `node` laid out starting at column `indent`: on one line when it fits,
+; else its leading elements on the first line and the rest indented below.
+(export (fn render-node ((param node Node) (param indent int)) string (
+    (let one-line (flat node))
+    (return-if (<= (+ indent (len one-line)) (line-width)) one-line)
+    (let items (list-items node))
+    (return-if (= (len items) 0) one-line)
+    ; a sequence (its first element is a list, e.g. a function body) gets one
+    ; element per line; a form keeps its head and leading short elements
+    ; together
+    (let sequence (list-node? (at items 0)))
+    (let inner (if sequence (+ indent 1) (+ indent 4)))
+    (let first (render-node (at items 0) (+ indent 1)))
+    (let line (+ "(" first))
+    (let column (+ indent (len line)))
+    (let packing (and (not sequence) (not (contains first "\n"))))
+    (let index 1)
+    (while (< index (len items))
+        (let item-flat (flat (at items index)))
+        (if (and packing (<= (+ column 1 (len item-flat)) (line-width)))
+            (do
+                (set line (+ line " " item-flat))
+                (set column (+ column 1 (len item-flat)))
+            )
+            (do
+                (set packing false)
+                (set line (+ line "\n" (spaces inner) (render-node (at items index) inner)))
+            ))
+        (inc! index)
+    )
+    (+ line ")")
+)))
+
+; "(export", "(export-package", ..., opening the form that exports to `vis`.
+(fn export-head ((param vis Vis)) string (
+    (if (= (. vis written) "") "(export" (+ "(" (. vis written)))
+))
+
+(fn atom-node ((param text string) (param span Span)) Node (
+    (Node (NodeAtom text) span)
+))
+
+(fn import-text ((param loaded Loaded) (param decl-info ImportDecl)) string (
+    (let target (at (. loaded modules) (. decl-info module)))
+    (let alias (if (= (. decl-info alias) "") "_" (. decl-info alias)))
+    (let selection
+        (if (. decl-info star)
+            " *"
+            (if (= (len (. decl-info names)) 0) "" (+ " (" (join (. decl-info names) " ") ")"))))
+    (+ "(import " (string-literal-text (. target path)) " " alias selection ")")
+))
+
+; Every module after macro expansion: its imports (with resolved paths),
+; its definitions (exported ones inside (export ...)) and its re-exports.
+(export (fn render-expanded ((param loaded Loaded)) string (
+    (let out (array string) (array))
+    (each-index index (len (. loaded modules))
+        (let unit-info (at (. loaded modules) index))
+        (when (> index 0) (push out "\n"))
+        (push out (+ ";; module " (. unit-info path) (if (= index 0) " (root)" "") "\n"))
+        (each-index k (len (. unit-info imports))
+            (push out (+ (import-text loaded (at (. unit-info imports) k)) "\n")))
+        (each-index k (len (. unit-info nodes))
+            (let node (at (. unit-info nodes) k))
+            (let parts (list-items node))
+            (let name (if (> (len parts) 1) (atom-text (at parts 1)) ""))
+            (push out "\n")
+            (let exported (if (= name "") -1 (index-of (. unit-info exported) name)))
+            (if (>= exported 0)
+                (push out
+                    (+ (export-head (at (. unit-info exported-vis) exported)) "\n    "
+                        (render-node node 4) ")\n"))
+                (push out (+ (render-node node 0) "\n"))))
+        ; re-exports, one (export ...) per scope, in order of first use
+        (let scopes (array string) (array))
+        (each-index k (len (. unit-info reexports))
+            (let written (. (at (. unit-info reexport-vis) k) written))
+            (unless (contains scopes written) (push scopes written)))
+        (each-index k (len scopes)
+            (let names (array string) (array))
+            (each-index m (len (. unit-info reexports))
+                (when (= (. (at (. unit-info reexport-vis) m) written) (at scopes k))
+                    (push names (at (. unit-info reexports) m))))
+            (push out
+                (+ "\n" (if (= (at scopes k) "") "(export" (+ "(" (at scopes k))) " " (join names " ")
+                    ")\n"))))
+    (join out "")
+)))

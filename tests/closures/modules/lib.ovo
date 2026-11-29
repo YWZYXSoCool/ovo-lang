@@ -1,0 +1,4 @@
+(export
+    (fn twice ((param x int)) int ((* x 2)))
+    (fn apply ((param f (fn (int) int)) (param x int)) int ((f x)))
+    (struct Handler ((field name string) (field run (fn (string) string)))))

@@ -1,0 +1,4 @@
+tests/modules/ffi-null-string/main.ovo:2:33: runtime error: C function returned a null string
+(fn main () Unit ((println "{}" (nothing))))
+                                ^
+  in function 'main'

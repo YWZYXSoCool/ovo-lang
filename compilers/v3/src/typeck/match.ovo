@@ -1,0 +1,201 @@
+; Type checking: match.
+
+(import "../modules.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "types.ovo" _ *)
+(import "program.ovo" _ *)
+(import "expr.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if return-unless each-index each))
+
+; --- match ----------------------------------------------------------------
+
+(export (fn check-match (
+    (param cx Checker)
+    (param scrutinee Expr)
+    (param arms (array MatchArm))
+    (param else-branch MaybeBody)
+    (param want Want)
+    (param span Span)
+) Ty (
+    (let scrutinee-ty (check-expr cx scrutinee (WantAny)))
+    (return-if (bad? cx) (TyNever))
+    (match scrutinee-ty
+        (case TyNever () (TyNever))
+        (case TyEnum (enum-name) (check-enum-match cx enum-name arms else-branch want span))
+        (case TyArray (inner)
+            (type-error cx span
+                (+ "match scrutinee must be an enum or primitive value, found "
+                    (show-ty scrutinee-ty))))
+        (case TyStruct (name)
+            (type-error cx span
+                (+ "match scrutinee must be an enum or primitive value, found "
+                    (show-ty scrutinee-ty))))
+        (case TyFn (params ret)
+            (type-error cx span
+                (+ "match scrutinee must be an enum or primitive value, found "
+                    (show-ty scrutinee-ty))))
+        (else (check-literal-match cx scrutinee-ty arms else-branch want span))
+    )
+)))
+
+(fn new-arm-result ((param want Want)) ArmResult (
+    (match want
+        (case WantTy (expected) (ArmResult true expected))
+        (case WantAny () (ArmResult false (TyNever)))
+    )
+))
+
+(fn finish-arm-result ((param result ArmResult)) Ty (
+    (if (. result known) (. result ty) (TyNever))
+))
+
+(fn check-match-arm (
+    (param cx Checker)
+    (param body (array Expr))
+    (param want Want)
+    (param result ArmResult)
+    (param span Span)
+) Unit (
+    (let arm-want
+        (match want
+            (case WantTy (expected) want)
+            (case WantAny ()
+                (if (and (. result known) (not (never? (. result ty))))
+                    (WantTy (. result ty))
+                    (WantAny)))
+        ))
+    (push-scope cx)
+    (let arm-ty (check-sequence cx body arm-want span))
+    (return-if (bad? cx))
+    (pop-scope cx)
+    (match want
+        (case WantTy (expected) (set-field result ty expected))
+        (case WantAny ()
+            (if (not (. result known))
+                (set-field result ty arm-ty)
+                (do
+                    (let known-ty (. result ty))
+                    (if (never? known-ty)
+                        (set-field result ty arm-ty)
+                        (return-unless (or (never? arm-ty) (= known-ty arm-ty))
+                            (fail-at (. cx f) span
+                                (+ "match arms have different types: " (show-ty known-ty)
+                                    " and " (show-ty arm-ty)))))
+                )))
+    )
+    (set-field result known true)
+))
+
+(fn check-enum-match (
+    (param cx Checker)
+    (param enum-name string)
+    (param arms (array MatchArm))
+    (param else-branch MaybeBody)
+    (param want Want)
+    (param span Span)
+) Ty (
+    (let enum-index (find-enum cx enum-name))
+    (return-if (< enum-index 0)
+        (type-error cx span (+ "unknown enum '" enum-name "'")))
+    (let info (at (. cx enums) enum-index))
+    (let seen (array string) (array))
+    (let result (new-arm-result want))
+    (each arm arms
+        (let variant
+            (match (. arm pattern)
+                (case PVariant (name) name)
+                (case PLiteral (literal)
+                    (return
+                        (type-error cx (. arm span)
+                            (+ "cannot match a literal against enum '" enum-name "'"))))
+            ))
+        (let variant-index (index-of (. info variant-names) variant))
+        (return-if (< variant-index 0)
+            (type-error cx (. arm span)
+                (+ "enum '" enum-name "' has no variant '" variant "'")))
+        (let payload (at (. info payloads) variant-index))
+        (return-if (contains seen variant)
+            (type-error cx (. arm span) (+ "variant '" variant "' is matched more than once")))
+        (push seen variant)
+        (return-if (not (= (len (. arm bindings)) (len payload)))
+            (type-error cx (. arm span)
+                (+ "variant '" variant "' expects " (str (len payload))
+                    " binding(s), found " (str (len (. arm bindings))))))
+        (push-scope cx)
+        (each-index binding-index (len payload)
+            (declare cx (at (. arm bindings) binding-index) (at payload binding-index))
+        )
+        (check-match-arm cx (. arm body) want result (. arm span))
+        (return-if (bad? cx) (TyNever))
+        (pop-scope cx)
+    )
+    (match else-branch
+        (case SomeBody (body)
+            (check-match-arm cx body want result span)
+        )
+        (case NoBody ()
+            (let missing (array string) (array))
+            (each name (. info variant-names)
+                (unless (contains seen name) (push missing name))
+            )
+            (when (> (len missing) 0)
+                (fail-at (. cx f) span
+                    (+ "match on enum '" enum-name "' is not exhaustive; missing variant(s): "
+                        (join missing ", ") "; add (else ...) or handle them"))
+            )
+        )
+    )
+    (if (bad? cx) (TyNever) (finish-arm-result result))
+))
+
+(fn literal-ty ((param literal Literal)) Ty (
+    (match literal
+        (case LUnit () (TyUnit))
+        (case LInt (value) (TyInt))
+        (case LFloat (value) (TyFloat))
+        (case LBool (value) (TyBool))
+        (case LStr (value) (TyString))
+    )
+))
+
+(fn check-literal-match (
+    (param cx Checker)
+    (param scrutinee-ty Ty)
+    (param arms (array MatchArm))
+    (param else-branch MaybeBody)
+    (param want Want)
+    (param span Span)
+) Ty (
+    (let seen (array Literal) (array))
+    (let result (new-arm-result want))
+    (each arm arms
+        (let literal
+            (match (. arm pattern)
+                (case PLiteral (literal) literal)
+                (case PVariant (name)
+                    (return
+                        (type-error cx (. arm span)
+                            (+ "cannot match enum variant '" name "' against "
+                                (show-ty scrutinee-ty)))))
+            ))
+        (let case-ty (literal-ty literal))
+        (return-if (not (= case-ty scrutinee-ty))
+            (type-error cx (. arm span)
+                (+ "case literal type mismatch: expected " (show-ty scrutinee-ty)
+                    ", found " (show-ty case-ty))))
+        (return-if (contains seen literal)
+            (type-error cx (. arm span) "literal is matched more than once"))
+        (push seen literal)
+        (check-match-arm cx (. arm body) want result (. arm span))
+        (return-if (bad? cx) (TyNever))
+    )
+    (match else-branch
+        (case SomeBody (body) (check-match-arm cx body want result span))
+        (case NoBody ()
+            (fail-at (. cx f) span
+                (+ "match on " (show-ty scrutinee-ty) " requires an else arm")))
+    )
+    (if (bad? cx) (TyNever) (finish-arm-result result))
+))

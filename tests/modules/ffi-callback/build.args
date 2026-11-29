@@ -1,0 +1,2 @@
+--link
+tests/modules/ffi-callback/impl.c

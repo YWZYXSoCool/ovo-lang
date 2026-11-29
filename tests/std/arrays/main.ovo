@@ -1,0 +1,19 @@
+(import "@std/arrays.ovo" a)
+
+(fn main () Unit (
+    (let nums (array 5 3 8 1 9 2))
+    (println "{}" (a.map-ints nums (lambda ((param n int)) int ((* n n)))))
+    (println "{}" (a.filter-ints nums (lambda ((param n int)) bool ((> n 4)))))
+    (println "{}" (a.fold-ints nums 0 (lambda ((param acc int) (param n int)) int ((+ acc n)))))
+    (println "{} {}" (a.find-int nums (lambda ((param n int)) bool ((> n 7)))) (a.find-int nums (lambda ((param n int)) bool ((> n 70)))))
+    (a.sort-ints-by! nums (lambda ((param x int) (param y int)) bool ((> x y))))
+    (println "{}" nums)
+    (let words (array "pear" "fig" "banana" "kiwi"))
+    (println "{}" (a.map-strings words (lambda ((param w string)) string ((upper w)))))
+    (println "{}" (a.filter-strings words (lambda ((param w string)) bool ((> (len w) 3)))))
+    (println "{}" (a.fold-strings words "" (lambda ((param acc string) (param w string)) string ((+ acc (at (chars w) 0))))))
+    (println "{}" (a.find-string words (lambda ((param w string)) bool ((= w "kiwi")))))
+    ; stable: equal lengths keep their order
+    (a.sort-strings-by! words (lambda ((param x string) (param y string)) bool ((< (len x) (len y)))))
+    (println "{}" words)
+))

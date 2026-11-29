@@ -1,0 +1,6 @@
+(import "@util/api.ovo" api)
+(import "@util/inner.ovo" inner *)
+(fn main () Unit (
+    (println "{}" (api.greet "ovo"))
+    (println "{}" (shout "loud"))
+))

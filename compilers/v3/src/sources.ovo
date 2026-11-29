@@ -1,0 +1,11 @@
+; Rendering diagnostics, source files and include.
+;
+; The implementation is in sources/; this module re-exports its interface.
+
+(import "sources/diagnostics.ovo" _ *)
+(import "sources/load.ovo" _ *)
+(import "sources/scopes.ovo" _ *)
+
+(export render-compile-error Sources ImportDecl Vis ModuleUnit Loaded Packages package-dir
+    normalize-path form-head? module-index-of note-export load-program public-vis module-vis
+    export-form? export-items-start export-vis visible-in? vis-within? describe-vis path-within?)

@@ -1,0 +1,4 @@
+; visible in lib/inner/ only
+(export-super
+    (struct Pair ((field a int) (field b int)))
+    (fn pair ((param n int)) Pair ((Pair n n))))

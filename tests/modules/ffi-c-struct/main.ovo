@@ -1,0 +1,30 @@
+; C structs: C layout, made in ovo or by C, fields converted on access.
+(c-struct Point (
+    (field x c-int)
+    (field y c-double)
+    (field tag c-int8)
+    (field visible c-bool)
+    (field name c-string)))
+(c-struct Node ((field value c-long) (field next Node)))
+
+(decl point-norm ((param p Point)) c-double)
+(decl point-scale ((param p Point) (param k c-int)) Unit)
+(decl point-origin () Point)
+(decl list-sum ((param n Node)) c-long)
+
+(fn main () Unit (
+    (let p (Point 3 4.0 5 true "p"))
+    (println "{} {}" p (point-norm p))
+    (point-scale p 2)
+    (println "{}" p)
+    (set-field p x 1)
+    (set-field p name "renamed")
+    (println "{} {} {}" (. p x) (. p name) (point-norm p))
+    (let o (point-origin))
+    (println "{} {}" o (null? o))
+    (let tail (Node 3 (Node 2 (point-null-node))))
+    (println "{} {}" (list-sum (Node 1 tail)) (null? (. (. tail next) next)))
+))
+
+(fn point-null-node () Node ((. (Node 0 (no-node)) next)))
+(decl no-node () Node (symbol "point_none"))

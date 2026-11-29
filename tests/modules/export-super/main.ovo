@@ -1,0 +1,5 @@
+; star imports skip what main may not see: only quad comes in
+(import "lib/api.ovo" _ *)
+(import "lib/inner/deep.ovo" _ *)
+(fn twice ((param s string)) string ((+ s s)))
+(fn main () Unit ((println "{} {}" (quad 3) (twice "ab"))))

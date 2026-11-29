@@ -1,0 +1,3 @@
+tests/modules/export-reexport-narrow/main.ovo:4:19: error: 'helper' is exported by module 'tests/modules/export-reexport-narrow/util/api.ovo' only within package 'util'
+    (println "{}" (api.helper))
+                  ^

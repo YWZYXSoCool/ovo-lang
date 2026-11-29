@@ -1,0 +1,3 @@
+tests/modules/export-in-function/main.ovo:2:6: error: export-package forms are only allowed at top level
+    (export-package (fn f () int (1)))
+     ^

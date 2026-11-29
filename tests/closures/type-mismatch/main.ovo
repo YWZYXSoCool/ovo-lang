@@ -1,0 +1,4 @@
+(fn apply ((param f (fn (int) int)) (param x int)) int ((f x)))
+(fn main () Unit (
+    (println "{}" (apply (lambda ((param s string)) int ((len s))) 1))
+))

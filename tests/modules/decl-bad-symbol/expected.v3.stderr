@@ -1,0 +1,3 @@
+tests/modules/decl-bad-symbol/main.ovo:1:1: error: external function 'ready?' needs a name usable as a C symbol (no ? or !), or (symbol "c_name")
+(decl ready? () bool)
+^

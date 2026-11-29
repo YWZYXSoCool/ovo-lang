@@ -1,0 +1,15 @@
+; Function values across modules: alias.name and directly imported names;
+; a local variable hides a function of the same name.
+(import "lib.ovo" lib (apply))
+
+(fn shout ((param s string)) string ((+ (upper s) "!")))
+
+(fn main () Unit (
+    (println "{} {}" (apply lib.twice 4) (lib.apply lib.twice 5))
+    (let h (lib.Handler "loud" shout))
+    (let run (. h run))
+    (println "{} {}" (. h name) (run "hi"))
+    (let shout (lambda ((param s string)) string ((+ s "?"))))
+    (println "{}" (apply (lambda ((param x int)) int ((+ x 1))) 1))
+    (println "{}" ((. (lib.Handler "quiet" shout) run) "hi"))
+))

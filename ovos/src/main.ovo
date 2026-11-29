@@ -5,11 +5,15 @@
 ;   ovos run [-- <args>...]    build, then run it
 ;   ovos check                 type check without building
 ;   ovos expand                print every module after macro expansion
+;   ovos fmt [--check] [<file>...]  format the package's source (or the files)
+;   ovos bindgen <header.h> [-o <file.ovo>]  decls for a C header's functions
 ;   ovos update                re-resolve git dependencies, rewriting ovos.lock
 ;   ovos clean                 remove target/
 ;
 ; Global options: --ovoc <path>, --runtime <dir>, --std <dir> override the
-; toolchain ovos was built with (the @toolchain/ package). The compiler
+; toolchain ovos was built with (the @toolchain/ package); --pkg <name>=<dir>
+; adds a package that is not a manifest dependency (ovos builds itself with
+; --pkg toolchain=...). The compiler
 ; itself knows nothing about packages: ovos reads manifests, resolves
 ; dependencies and hands the compiler one --pkg <name>=<dir>/src per package.
 
@@ -17,8 +21,11 @@
 (import "@std/paths.ovo" paths)
 (import "@std/strings.ovo" text)
 (import "@toolchain/toolchain.ovo" toolchain)
+(import "bindgen.ovo" _ (run-bindgen))
+(import "fmt.ovo" _ (run-fmt))
 (import "manifest.ovo" _ *)
 (import "resolve.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless each-index each inc!))
 
 (struct Settings (
     (field ovoc string)
@@ -26,18 +33,25 @@
     (field std string)
     (field command string)
     ; arguments after the command (for run: the program's)
-    (field rest (array string))))
+    (field rest (array string))
+    ; --pkg <name>=<dir>: packages that are not manifest dependencies
+    (field extra (array string))))
 
 (fn usage () string (
     (text.join
         (array
-            "usage: ovos [--ovoc <path>] [--runtime <dir>] [--std <dir>] <command>"
+            "usage: ovos [--ovoc <path>] [--runtime <dir>] [--std <dir>] [--pkg <name>=<dir>]... <command>"
             "commands:"
             "  new <name>          create a package"
             "  build               compile the package into target/<name>"
             "  run [-- <args>...]  build, then run it"
             "  check               type check without building"
             "  expand              print every module after macro expansion"
+            "  fmt [--check] [<file>...]"
+            "                      format ovos.ovo and src/ (or the files); --check only lists"
+            "                      the files that would change"
+            "  bindgen <header.h> [-o <file.ovo>] [--cc <clang>] [-I<dir>]... [-D<name>]..."
+            "                      decls for the functions a C header declares"
             "  update              re-resolve git dependencies, rewriting ovos.lock"
             "  clean               remove target/")
         "\n")
@@ -45,52 +59,87 @@
 
 (fn parse-settings ((param args (array string))) Settings (
     (let settings
-        (Settings (toolchain.ovoc) (toolchain.runtime) (toolchain.std) "" (array)))
+        (Settings (toolchain.ovoc) (toolchain.runtime) (toolchain.std) "" (array) (array)))
     (let index 0)
     (while (< index (len args))
         (let arg (at args index))
         (if (= (. settings command) "")
             (if (text.starts-with arg "--")
                 (do
-                    (if (>= (+ index 1) (len args)) (die (+ "missing value after " arg)) unit)
+                    (when (>= (+ index 1) (len args)) (die (+ "missing value after " arg)))
                     (let value (at args (+ index 1)))
                     (match arg
                         (case "--ovoc" (set-field settings ovoc value))
                         (case "--runtime" (set-field settings runtime value))
                         (case "--std" (set-field settings std value))
+                        (case "--pkg" (push (. settings extra) value))
                         (else (die (+ "unknown option " arg "\n" (usage))))
                     )
-                    (set index (+ index 1))
+                    (inc! index)
                 )
                 (set-field settings command arg))
             (push (. settings rest) arg))
-        (set index (+ index 1)))
+        (inc! index))
     settings
 ))
 
 (fn load-root () Manifest (
     (let loaded (read-manifest "."))
-    (if (not (. loaded ok)) (die (. loaded error)) unit)
+    (when (not (. loaded ok)) (die (. loaded error)))
     (. loaded manifest)
 ))
 
 (fn package-flags ((param resolution Resolution) (param settings Settings)) (array string) (
     (let flags (array string) (array "--std" (. settings std)))
-    (let index 0)
-    (while (< index (len (. resolution packages)))
-        (let package (at (. resolution packages) index))
+    (each package (. resolution packages)
         (push flags "--pkg")
-        (push flags (+ (. package name) "=" (paths.join-path (. package dir) "src")))
-        (set index (+ index 1)))
+        (push flags (+ (. package name) "=" (paths.join-path (. package dir) "src"))))
+    (each-index index (len (. settings extra))
+        (push flags "--pkg")
+        (push flags (at (. settings extra) index)))
     flags
+))
+
+(fn push-all ((param target (array string)) (param items (array string))) Unit (
+    (each-index index (len items)
+        (push target (at items index)))
+))
+
+; --link flags for every package's (native ...): include directories (and
+; the runtime's, for ovort.h), C sources, library directories, libraries.
+(fn native-flags ((param resolution Resolution) (param settings Settings)) (array string) (
+    (let includes (array string) (array))
+    (let sources (array string) (array))
+    (let dirs (array string) (array))
+    (let libs (array string) (array))
+    (each-index index (len (. resolution packages))
+        (let m (. (at (. resolution packages) index) manifest))
+        (add-prefixed includes "-I" (. m native-include))
+        (add-prefixed sources "" (. m native-sources))
+        (add-prefixed dirs "-L" (. m native-lib-dirs))
+        (add-prefixed libs "-l" (. m native-libs)))
+    (when (> (len sources) 0) (push includes (+ "-I" (. settings runtime))))
+    (let flags (array string) (array))
+    (let groups (array includes sources dirs libs))
+    (each group groups
+        (each-index k (len group)
+            (push flags "--link")
+            (push flags (at group k))))
+    flags
+))
+
+; Appends prefix+item for each item not already in `target`.
+(fn add-prefixed ((param target (array string)) (param prefix string) (param items (array string))) Unit (
+    (each-index index (len items)
+        (let flag (+ prefix (at items index)))
+        (unless (contains target flag) (push target flag)))
 ))
 
 ; The program's entry file, or exits for a library.
 (fn main-file ((param m Manifest)) string (
-    (if (= (. m main) "")
+    (when (= (. m main) "")
         (die (+ "package '" (. m name) "' is a library (no (main \"...\") in ovos.ovo); nothing to "
-            "build or run"))
-        unit)
+            "build or run")))
     (. m main)
 ))
 
@@ -99,29 +148,25 @@
     (let resolution (resolve root false))
     (let args (array string) (array command (main-file root)))
     (let flags (package-flags resolution settings))
-    (let index 0)
-    (while (< index (len flags))
-        (push args (at flags index))
-        (set index (+ index 1)))
-    (if (= command "build")
-        (do
-            (io.run-process "mkdir" (array "-p" "target"))
-            (push args "-o")
-            (push args (paths.join-path "target" (. root name)))
-            (push args "--runtime")
-            (push args (. settings runtime))
-            (eprintln "   Compiling {} v{}" (. root name) (. root version))
-        )
-        unit)
+    (each-index index (len flags)
+        (push args (at flags index)))
+    (when (= command "build")
+        (io.run-process "mkdir" (array "-p" "target"))
+        (push args "-o")
+        (push args (paths.join-path "target" (. root name)))
+        (push args "--runtime")
+        (push args (. settings runtime))
+        (push-all args (native-flags resolution settings))
+        (eprintln "   Compiling {} v{}" (. root name) (. root version)))
     (let status (io.run-process (. settings ovoc) args))
-    (if (= status 0) unit (exit 1))
+    (unless (= status 0) (exit 1))
 ))
 
 (fn command-new ((param settings Settings)) Unit (
-    (if (not (= (len (. settings rest)) 1)) (die "usage: ovos new <name>") unit)
+    (when (not (= (len (. settings rest)) 1)) (die "usage: ovos new <name>"))
     (let name (at (. settings rest) 0))
-    (if (not (valid-name? name)) (die (+ "invalid package name '" name "'")) unit)
-    (if (io.file-exists? (paths.join-path name "ovos.ovo")) (die (+ name "/ovos.ovo already exists")) unit)
+    (when (not (valid-name? name)) (die (+ "invalid package name '" name "'")))
+    (when (io.file-exists? (paths.join-path name "ovos.ovo")) (die (+ name "/ovos.ovo already exists")))
     (run "mkdir" (array "-p" (paths.join-path name "src")) "creating the package directory")
     (io.write-lines (paths.join-path name "ovos.ovo")
         (array
@@ -137,7 +182,7 @@
     (compile settings "build")
     (let root (load-root))
     (let args (. settings rest))
-    (if (and (> (len args) 0) (= (at args 0) "--")) (set args (slice args 1 (len args))) unit)
+    (when (and (> (len args) 0) (= (at args 0) "--")) (set args (slice args 1 (len args))))
     (exit (io.run-process (paths.join-path "target" (. root name)) args))
 ))
 
@@ -149,6 +194,8 @@
         (case "run" (command-run settings))
         (case "check" (compile settings "check"))
         (case "expand" (compile settings "expand"))
+        (case "fmt" (run-fmt (. settings rest)))
+        (case "bindgen" (run-bindgen (. settings rest)))
         (case "update" (do (resolve (load-root) true) unit))
         (case "clean" (run "rm" (array "-rf" "target") "removing target"))
         (case "" (println "{}" (usage)))

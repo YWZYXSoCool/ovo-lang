@@ -1,0 +1,2 @@
+(export
+    (fn helper () int (7)))

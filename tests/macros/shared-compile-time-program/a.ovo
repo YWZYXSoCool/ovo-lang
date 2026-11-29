@@ -1,0 +1,4 @@
+; uses the same macros as b.ovo and main.ovo: one compile-time program
+; serves all three, its run state reset for each module
+(import "macros.ovo" _ *)
+(export (fn from-a () int ((+ (twice-sum 1) (twice-sum 2)))))

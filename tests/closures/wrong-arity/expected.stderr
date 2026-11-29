@@ -1,0 +1,3 @@
+tests/closures/wrong-arity/main.ovo:3:19: error: 'f' expects 1 argument(s), found 2
+    (println "{}" (f 1 2))
+                  ^

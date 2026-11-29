@@ -1,0 +1,6 @@
+tests/closures/runtime-error/main.ovo:4:55: runtime error: array index 5 is out of bounds (length 2)
+    (println "{}" (apply (lambda ((param i int)) int ((at items i))) 5))
+                                                      ^
+  in function 'lambda@4:26' (called at tests/closures/runtime-error/main.ovo:1:57)
+  in function 'apply' (called at tests/closures/runtime-error/main.ovo:4:19)
+  in function 'main'

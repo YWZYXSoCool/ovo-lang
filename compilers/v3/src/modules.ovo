@@ -1,0 +1,17 @@
+; Module name resolution (docs/modules.md).
+;
+; Runs after each module is built into its own Program and before type
+; checking. Every top-level definition gets an internal name that is unique
+; in the program: the root module's names are unchanged, another module's
+; are "<prefix>.<name>" with the prefix from sources.ovo (its file name).
+; References written as `alias.name` or as directly imported names are
+; rewritten to internal names, so the type checker and the backend still see
+; one flat program; only displays strip the prefix (short-name).
+;
+; The implementation is in modules/; this module re-exports its interface.
+
+(import "modules/bindings.ovo" _ *)
+(import "modules/rewrite.ovo" _ *)
+(import "modules/resolve.ovo" _ *)
+
+(export internal-name short-name syntax-module resolve-modules build-modules)

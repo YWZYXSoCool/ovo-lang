@@ -1,0 +1,3 @@
+tests/modules/ffi-builtin-c-types/main.ovo:1:1: error: declaration of builtin 'upper' cannot use C types or (symbol ...)
+(decl upper ((param s c-string)) string)
+^

@@ -1,0 +1,5 @@
+Point(3, 4, 5, true, "p") 5
+Point(6, 8, -5, false, "scaled")
+1 renamed 8.06225774829855
+Point(0, 0.5, 7, true, "origin") false
+6 true

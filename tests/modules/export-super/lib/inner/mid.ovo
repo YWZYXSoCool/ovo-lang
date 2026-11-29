@@ -1,0 +1,7 @@
+; uses near.ovo's export-super names from the same directory; sum is for lib/
+(import "near.ovo" _ *)
+(export-in ".."
+    (fn sum ((param n int)) int (
+        (let p (pair n))
+        (+ (. p a) (. p b))
+    )))

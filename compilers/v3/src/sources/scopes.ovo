@@ -1,0 +1,140 @@
+; Scoped exports: who may use an exported name (docs/modules.md 4.1).
+
+(import "@std/paths.ovo" paths)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "load.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if return-unless each-index each inc!))
+
+; --- scoped exports -----------------------------------------------------------
+;
+; (export ...)           public
+; (export-package ...)   the modules of this package        (Rust: pub(crate))
+; (export-super ...)     ... in this file's directory       (Rust: pub(super))
+; (export-in "dir" ...)  ... in `dir`, relative to the file (Rust: pub(in path))
+
+(export (fn public-vis () Vis ((Vis "public" "" "" ""))))
+
+; A definition of `unit-info` that is not exported.
+(export (fn module-vis ((param unit-info ModuleUnit)) Vis (
+    (Vis "module" (. unit-info package) (. unit-info key) "")
+)))
+
+; Whether `node` is an (export ...) form of any scope.
+(export (fn export-form? ((param node Node)) bool (
+    (or (form-head? node "export") (form-head? node "export-package") (form-head? node "export-super")
+        (form-head? node "export-in"))
+)))
+
+; Index of the first item of an export form: after export-in's directory.
+(export (fn export-items-start ((param node Node)) int (
+    (if (form-head? node "export-in") 2 1)
+)))
+
+; The scope of `node`, an export form written in `module`; reports a
+; malformed export-in.
+(export (fn export-vis ((param loaded Loaded) (param module int) (param node Node)) Vis (
+    (let unit-info (at (. loaded modules) module))
+    (let package (. unit-info package))
+    (return-if (form-head? node "export-package") (Vis "package" package "" "export-package"))
+    (return-if (form-head? node "export-super")
+        (Vis "dir" package (directory-of (. unit-info key)) "export-super"))
+    (return-if (not (form-head? node "export-in")) (public-vis))
+    (let f (. loaded f))
+    (let items (list-items node))
+    (let target (if (> (len items) 1) (string-node-text (at items 1)) ""))
+    (when (= target "")
+        (fail-at f (. node span) "export-in expects (export-in \"dir\" definitions...)")
+        (return (public-vis)))
+    (let dir (resolve-include (. unit-info key) target))
+    (when (not (path-within? (. unit-info key) dir))
+        (fail-at f (. (at items 1) span)
+            (+ "export-in \"" target "\" must name a directory containing this module"))
+        (return (public-vis)))
+    (Vis "dir" package dir (+ "export-in \"" target "\""))
+)))
+
+; Whether a name exported to `vis` may be used in `unit-info`.
+(export (fn visible-in? ((param vis Vis) (param unit-info ModuleUnit)) bool (
+    (match (. vis kind)
+        (case "public" true)
+        (case "module" (= (. vis dir) (. unit-info key)))
+        (case "package" (= (. vis package) (. unit-info package)))
+        (else
+            (and (= (. vis package) (. unit-info package)) (path-within? (. unit-info key) (. vis dir))))
+    )
+)))
+
+; Whether every module that `inner` admits is also admitted by `outer`.
+(export (fn vis-within? ((param inner Vis) (param outer Vis)) bool (
+    (return-if (= (. outer kind) "public") true)
+    (return-if (= (. inner kind) "public") false)
+    (return-if (not (= (. inner package) (. outer package))) false)
+    (match (. outer kind)
+        (case "package" true)
+        (case "dir" (and (not (= (. inner kind) "package")) (path-within? (. inner dir) (. outer dir))))
+        (else (and (= (. inner kind) "module") (= (. inner dir) (. outer dir))))
+    )
+)))
+
+; "everywhere", "within package 'util'", ... for diagnostics.
+(export (fn describe-vis ((param vis Vis)) string (
+    (match (. vis kind)
+        (case "public" "everywhere")
+        (case "package"
+            (if (= (. vis package) "")
+                "within the root package"
+                (+ "within package '" (. vis package) "'")))
+        (case "dir" (+ "within directory '" (if (= (. vis dir) "") "." (. vis dir)) "'"))
+        (else "within its own module")
+    )
+)))
+
+; The package whose directory holds the module `key` (the innermost one),
+; or "".
+(export (fn package-of ((param loaded Loaded) (param key string)) string (
+    (let packages (. loaded packages))
+    (let best "")
+    (let best-length -1)
+    (each-index index (len (. packages names))
+        (let dir (normalize-path (at (. packages dirs) index)))
+        (when (and (path-within? key dir) (> (len dir) best-length))
+            (set best (at (. packages names) index))
+            (set best-length (len dir)))
+    )
+    best
+)))
+
+; The segments of a normalized path ("/" first for an absolute one).
+(fn path-segments ((param path string)) (array string) (
+    (let segments (array string) (if (starts-with path "/") (array "/") (array)))
+    (let pieces (split path "/"))
+    (each piece pieces
+        (unless (or (= piece "") (= piece ".")) (push segments piece))
+    )
+    segments
+))
+
+(fn leading-ups ((param segments (array string))) int (
+    (let count 0)
+    (while (and (< count (len segments)) (= (at segments count) "..")) (inc! count))
+    count
+))
+
+; Whether normalized `path` lies in directory `dir` (or is it), judged from
+; the text alone: "../.." holds "../x", but whether "../a" holds "../../b/x"
+; is unknown without the file system, and taken as no.
+(export (fn path-within? ((param path string) (param dir string)) bool (
+    (let p (path-segments path))
+    (let d (path-segments dir))
+    (return-if (not (= (starts-with path "/") (starts-with dir "/"))) false)
+    (let ups (leading-ups d))
+    (return-if (> ups (leading-ups p)) (= (len d) ups))
+    (return-if (< ups (leading-ups p)) false)
+    (return-if (> (len d) (len p)) false)
+    (each-index index (len d)
+        (return-unless (= (at d index) (at p index)) false)
+    )
+    true
+)))

@@ -1,0 +1,307 @@
+; Module name resolution: rewriting references to internal names, and quasi.
+
+(import "../sources.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "bindings.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if each-index each))
+
+; --- 5: rewriting -----------------------------------------------------------------
+
+; Internal name for a reference written `name` in `module`. Names that do
+; not resolve are returned unchanged for the type checker to report, except
+; `alias.name` with a known alias, which reports the missing export.
+(fn resolve-ref ((param r Resolver) (param module int) (param name string) (param span Span)) string (
+    (if (qualified? name)
+        (do
+            ; Not a reference to a known module alias (".x", "a.b.c", "nope.x"):
+            ; leave it for the type checker, as the seed would report it.
+            (let parts (split name "."))
+            (return-if (or (not (= (len parts) 2)) (= (at parts 0) "") (= (at parts 1) ""))
+                name)
+            (return-if (< (import-with-alias r module (at parts 0)) 0) name)
+            (let found (lookup-name r module name))
+            (if (= (. found kind) "")
+                (do
+                    (let target (. (at (. (module-of r module) imports) (import-with-alias r module (at parts 0))) module))
+                    (let hidden (hidden-reason r target module (at parts 1)))
+                    (fail-at (. r f) span
+                        (if (= hidden "")
+                            (+ "'" (at parts 1) "' is not exported by module '" (at parts 0) "'")
+                            hidden))
+                    name
+                )
+                (. found internal))
+        )
+        (do
+            (let found (lookup-name r module name))
+            (if (= (. found kind) "") name (. found internal))
+        ))
+))
+
+(fn rw-type ((param r Resolver) (param module int) (param ty TypeX)) TypeX (
+    (match ty
+        (case TName (name span) (TName (resolve-ref r module name span) span))
+        (case TArray (inner span) (TArray (rw-type r module inner) span))
+        (case TFn (params ret span)
+            (let rewritten (array TypeX) (array))
+            (each param-ty params (push rewritten (rw-type r module param-ty)))
+            (TFn rewritten (rw-type r module ret) span)
+        )
+    )
+))
+
+; Drops the locals bound since there were `count` of them (a scope ends).
+(fn end-scope ((param r Resolver) (param count int)) Unit (
+    (while (> (len (. r locals)) count)
+        (remove (. r locals) (- (len (. r locals)) 1)))
+))
+
+(fn rw-scoped ((param r Resolver) (param module int) (param exprs (array Expr))) Unit (
+    (let count (len (. r locals)))
+    (rw-exprs r module exprs)
+    (end-scope r count)
+))
+
+(fn rw-scoped-expr ((param r Resolver) (param module int) (param expr Expr)) Unit (
+    (let count (len (. r locals)))
+    (rw-expr r module expr)
+    (end-scope r count)
+))
+
+(fn rw-exprs ((param r Resolver) (param module int) (param exprs (array Expr))) Unit (
+    (each-index index (len exprs)
+        (rw-expr r module (at exprs index))
+    )
+))
+
+(fn rw-expr ((param r Resolver) (param module int) (param expr Expr)) Unit (
+    (return-if (. (. r f) failed))
+    (match (. expr kind)
+        (case ELet (name ann value)
+            (match ann
+                (case SomeTypeX (ty)
+                    (set-field expr kind (ELet name (SomeTypeX (rw-type r module ty)) value))
+                )
+                (case NoTypeX () unit)
+            )
+            (rw-expr r module value)
+            (push (. r locals) name)
+        )
+        (case EVar (name)
+            ; a function used as a value, unless a local hides its name
+            (unless (contains (. r locals) name)
+                (let found (lookup-name r module name))
+                (when (= (. found kind) "fn") (set-field expr kind (EVar (. found internal)))))
+        )
+        (case ESet (name value) (rw-expr r module value))
+        (case EIf (cond then-branch else-branch)
+            (rw-expr r module cond)
+            (rw-scoped-expr r module then-branch)
+            (rw-scoped-expr r module else-branch)
+        )
+        (case EWhile (cond body)
+            (rw-expr r module cond)
+            (rw-scoped r module body)
+        )
+        (case EDo (body) (rw-scoped r module body))
+        (case ECallValue (callee args)
+            (rw-expr r module callee)
+            (rw-exprs r module args)
+        )
+        (case ELambda (lambda-def)
+            (each param-def (. lambda-def params)
+                (set-field param-def ty (rw-type r module (. param-def ty))))
+            (set-field lambda-def ret (rw-type r module (. lambda-def ret)))
+            (let count (len (. r locals)))
+            (each param-def (. lambda-def params) (push (. r locals) (. param-def name)))
+            (rw-exprs r module (. lambda-def body))
+            (end-scope r count)
+        )
+        (case ECall (name args)
+            (let found (lookup-name r module name))
+            (let builtin (short-name (. found internal)))
+            (if (and (= (. found kind) "builtin") (= (len args) (builtin-arity builtin)))
+                ; a declared builtin: call the builtin itself (a wrong argument
+                ; count stays a call, reported against the declaration)
+                (set-field expr kind (EBuiltin builtin args))
+                (set-field expr kind (ECall (resolve-ref r module name (. expr span)) args)))
+            (rw-exprs r module args)
+        )
+        (case EField (object field-name) (rw-expr r module object))
+        (case ESetField (object field-name value)
+            (rw-expr r module object)
+            (rw-expr r module value)
+        )
+        (case EArray (elements) (rw-exprs r module elements))
+        (case EAt (target index)
+            (rw-expr r module target)
+            (rw-expr r module index)
+        )
+        (case ESetAt (target index value)
+            (rw-expr r module target)
+            (rw-expr r module index)
+            (rw-expr r module value)
+        )
+        (case EPush (target value)
+            (rw-expr r module target)
+            (rw-expr r module value)
+        )
+        (case ELen (value) (rw-expr r module value))
+        (case EToStr (value) (rw-expr r module value))
+        (case EPrint (newline stderr template args)
+            (rw-expr r module template)
+            (rw-exprs r module args)
+        )
+        (case EBinary (op operands) (rw-exprs r module operands))
+        (case EAnd (operands) (rw-exprs r module operands))
+        (case EOr (operands) (rw-exprs r module operands))
+        (case ENot (operand) (rw-expr r module operand))
+        (case EBuiltin (name args)
+            ; (c-function name) names a callback: resolve it like a call
+            (if (= name "c-function")
+                (match (. (at args 0) kind)
+                    (case EStr (target)
+                        (set-field (at args 0) kind
+                            (EStr (resolve-ref r module target (. (at args 0) span)))))
+                    (else unit)
+                )
+                (rw-exprs r module args))
+        )
+        (case EQuasi (template)
+            (set-field expr kind (. (quasi-expr r module template (. expr span)) kind))
+        )
+        (case EMatch (scrutinee arms else-branch)
+            (rw-expr r module scrutinee)
+            (each arm arms
+                (match (. arm pattern)
+                    (case PVariant (name)
+                        (set-field arm pattern
+                            (PVariant (resolve-ref r module name (. arm span))))
+                    )
+                    (else unit)
+                )
+                (let count (len (. r locals)))
+                (each binding (. arm bindings) (push (. r locals) binding))
+                (rw-exprs r module (. arm body))
+                (end-scope r count)
+            )
+            (match else-branch
+                (case SomeBody (body) (rw-scoped r module body))
+                (case NoBody () unit)
+            )
+        )
+        (case EReturn (value)
+            (match value
+                (case SomeExpr (returned) (rw-expr r module returned))
+                (case NoExpr () unit)
+            )
+        )
+        (else unit)
+    )
+))
+
+; --- quasi --------------------------------------------------------------------
+;
+; (quasi template) becomes calls building @std/syntax.ovo values: an atom
+; or string becomes (Atom text (Loc 0 0)) / (Str ...), where Loc 0 0 means
+; "at the macro call"; a list becomes (List (concat (array part...)) loc),
+; each part being (array element) or, for (unquote-splice e), e itself;
+; (unquote e) is e.
+
+(fn syntax-name ((param r Resolver) (param name string)) string (
+    (+ (. r syntax-prefix) "." name)
+))
+
+(fn plain ((param kind ExprKind) (param span Span)) Expr (
+    (Expr kind span (TyNever))
+))
+
+(fn syntax-call ((param r Resolver) (param name string) (param args (array Expr)) (param span Span)) Expr (
+    (plain (ECall (syntax-name r name) args) span)
+))
+
+(fn here ((param r Resolver) (param span Span)) Expr (
+    (syntax-call r "Loc" (array (plain (EInt 0) span) (plain (EInt 0) span)) span)
+))
+
+(fn unquoted ((param r Resolver) (param module int) (param node Node)) Expr (
+    (let built (build-expr (. r f) node))
+    (rw-expr r module built)
+    built
+))
+
+(fn quasi-expr ((param r Resolver) (param module int) (param node Node) (param span Span)) Expr (
+    (when (= (. r syntax-prefix) "-")
+        (fail-at (. r f) span "quasi needs the Syntax type: import \"@std/syntax.ovo\"")
+        (return (plain (EUnit) span)))
+    (match (. node kind)
+        (case NodeAtom (text)
+            (syntax-call r "Atom" (array (plain (EStr text) span) (here r span)) span)
+        )
+        (case NodeStr (text)
+            (syntax-call r "Str" (array (plain (EStr text) span) (here r span)) span)
+        )
+        (case NodeList (items)
+            (when (form-head? node "unquote")
+                (when (not (= (len items) 2))
+                    (fail-at (. r f) (. node span) "unquote expects one expression")
+                    (return (plain (EUnit) span)))
+                (return (unquoted r module (at items 1))))
+            (when (form-head? node "unquote-splice")
+                (fail-at (. r f) (. node span) "unquote-splice is only valid inside a list")
+                (return (plain (EUnit) span)))
+            (let parts (array Expr) (array))
+            (each item items
+                (if (form-head? item "unquote-splice")
+                    (do
+                        (let pieces (list-items item))
+                        (when (not (= (len pieces) 2))
+                            (fail-at (. r f) (. item span) "unquote-splice expects one expression")
+                            (return (plain (EUnit) span)))
+                        (push parts (unquoted r module (at pieces 1)))
+                    )
+                    (push parts (plain (EArray (array (quasi-expr r module item span))) span)))
+                (return-if (. (. r f) failed) (plain (EUnit) span))
+            )
+            (syntax-call r "List"
+                (array (syntax-call r "concat" (array (plain (EArray parts) span)) span) (here r span))
+                span)
+        )
+    )
+))
+
+(export (fn rewrite-module ((param r Resolver) (param module int)) Unit (
+    (let prefix (. (module-of r module) prefix))
+    (let program (at (. r programs) module))
+    (each function (. program fns)
+        (set-field function name (internal-name prefix (. function name)))
+        (each param-def (. function params)
+            (set-field param-def ty (rw-type r module (. param-def ty)))
+        )
+        (set-field function ret (rw-type r module (. function ret)))
+        (set-field r locals (array))
+        (each param-def (. function params) (push (. r locals) (. param-def name)))
+        (rw-exprs r module (. function body))
+        (return-if (. (. r f) failed))
+    )
+    (each structure (. program structs)
+        (set-field structure name (internal-name prefix (. structure name)))
+        (each field-def (. structure fields)
+            (set-field field-def ty (rw-type r module (. field-def ty)))
+        )
+    )
+    (each enumeration (. program enums)
+        (set-field enumeration name (internal-name prefix (. enumeration name)))
+        (each variant (. enumeration variants)
+            (set-field variant name (internal-name prefix (. variant name)))
+            (let payload (array TypeX) (array))
+            (each-index payload-index (len (. variant payload))
+                (push payload (rw-type r module (at (. variant payload) payload-index)))
+            )
+            (set-field variant payload payload)
+        )
+    )
+)))

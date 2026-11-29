@@ -1,0 +1,331 @@
+; ovos bindgen: decl declarations for the functions a C header declares.
+;
+;   ovos bindgen <header.h> [-o <file.ovo>] [--cc <clang>] [-I<dir>]... [-D<name>[=<value>]]...
+;
+; clang parses the header (-Xclang -ast-dump; -I and -D are passed on) and
+; every function declared in the header itself (not in the headers it
+; includes) whose parameter and result types have C type counterparts
+; (docs/modules.md 6.2) becomes a decl in an (export ...). The others are
+; listed in a comment with the reason. C names become ovo names with '_' as
+; '-' (which maps back to the same C symbol); a name ovo reserves gets a
+; "c-" prefix and a (symbol "...") clause.
+
+(import "@std/io.ovo" io)
+(import "@std/paths.ovo" paths)
+(import "@std/strings.ovo" strs)
+(import "resolve.ovo" _ (die))
+(import "@std/macros.ovo" _ (when unless return-if each-index each inc! push-all!))
+
+(struct Param (
+    (field name string)
+    ; as clang shows it: "int", "uint32_t':'unsigned int" is split already
+    (field sugared string)
+    (field desugared string)))
+
+(struct CFunction (
+    (field name string)
+    ; the result type as written in the function's type
+    (field result string)
+    (field params (array Param))
+    (field variadic bool)
+    (field static bool)))
+
+(struct Typedefs (
+    (field names (array string))
+    (field targets (array string))))
+
+(struct Dump (
+    (field functions (array CFunction))
+    (field typedefs Typedefs)))
+
+; --- reading clang's AST dump -------------------------------------------------
+
+; The text between the first `open` and the next `close` at or after it, or "".
+(fn between ((param text string) (param open string) (param close string)) string (
+    (let start (strs.index-of text open))
+    (return-if (< start 0) "")
+    (let end (strs.find-from text close (+ start (len open))))
+    (return-if (< end 0) "")
+    (strs.substring text (+ start (len open)) end)
+))
+
+; The file the locations in `line` leave current: the last path in its
+; first <...> source range, or `current` when it names none.
+(fn file-after ((param line string) (param current string)) string (
+    (let range (between line "<" ">"))
+    (return-if (or (= range "") (strs.starts-with range "<") (strs.starts-with range "invalid") (strs.starts-with range "built-in") (strs.starts-with range "scratch")) current)
+    (let parts (split range ", "))
+    (let file current)
+    (each part parts
+        (unless (or (strs.starts-with part "line:") (strs.starts-with part "col:"))
+            ; path:line:col
+            (let pieces (split part ":"))
+            (when (>= (len pieces) 3)
+                (set file (join (slice pieces 0 (- (len pieces) 2)) ":")))))
+    file
+))
+
+; The quoted types after a declaration's name: ("T") or ("T" "D") for 'T':'D'.
+(fn quoted-types ((param line string)) (array string) (
+    (let start (strs.index-of line "'"))
+    (return-if (< start 0) (array))
+    (let rest (strs.substring line start (len line)))
+    (let pieces (split rest "'"))
+    ; "", T, ":" , D, tail  or  "", T, tail
+    (if (and (>= (len pieces) 4) (= (at pieces 2) ":"))
+        (array (at pieces 1) (at pieces 3))
+        (array (at pieces 1)))
+))
+
+; The word right before the first quote ("" when it is a location).
+(fn declared-name ((param line string)) string (
+    (let start (strs.index-of line "'"))
+    (return-if (< start 0) "")
+    (let words (split (trim (strs.substring line 0 start)) " "))
+    (let word (at words (- (len words) 1)))
+    (if (>= (strs.index-of word ":") 0) "" word)
+))
+
+; What follows the last quote: storage words such as " static inline".
+(fn trailing-words ((param line string)) string (
+    (let pieces (split line "'"))
+    (at pieces (- (len pieces) 1))
+))
+
+(fn read-dump ((param lines (array string)) (param header string)) Dump (
+    (let dump (Dump (array) (Typedefs (array) (array))))
+    (let current "")
+    (let function-open false)
+    (let wanted (paths.normalize header))
+    (each line lines
+        (set current (file-after line current))
+        (if (or (strs.starts-with line "|-") (strs.starts-with line "`-"))
+            (do
+                (set function-open false)
+                (let kind (between line "-" " "))
+                (let types (quoted-types line))
+                (when (and (= kind "TypedefDecl") (> (len types) 0))
+                    (push (. (. dump typedefs) names) (declared-name line))
+                    (push (. (. dump typedefs) targets) (at types (- (len types) 1))))
+                (when (and (= kind "FunctionDecl") (> (len types) 0) (= (paths.normalize current) wanted))
+                    (let ty (at types 0))
+                    (let paren (strs.index-of ty "("))
+                    (push (. dump functions)
+                        (CFunction (declared-name line) (trim (strs.substring ty 0 paren)) (array)
+                            (>= (strs.index-of ty "...") 0)
+                            (>= (strs.index-of (trailing-words line) "static") 0)))
+                    (set function-open true))
+            )
+            ; a parameter of the last function: "| |-ParmVarDecl ..." or "  `-ParmVarDecl ..."
+            (when (and function-open (= (strs.index-of line "-ParmVarDecl ") 3))
+                (let types (quoted-types line))
+                (let function (at (. dump functions) (- (len (. dump functions)) 1)))
+                (push (. function params)
+                    (Param (declared-name line) (at types 0) (at types (- (len types) 1)))))))
+    dump
+))
+
+; --- C types ------------------------------------------------------------------
+
+(fn fixed-names () (array string) (
+    (array "size_t" "ssize_t" "int8_t" "int16_t" "int32_t" "int64_t" "uint8_t" "uint16_t" "uint32_t"
+        "uint64_t" "bool" "_Bool")
+))
+
+(fn fixed-types () (array string) (
+    (array "c-size" "c-ssize" "c-int8" "c-int16" "c-int32" "c-int64" "c-uint8" "c-uint16" "c-uint32"
+        "c-uint64" "c-bool" "c-bool")
+))
+
+(fn basic-names () (array string) (
+    (array "char" "signed char" "unsigned char" "short" "unsigned short" "int" "unsigned int" "long"
+        "unsigned long" "long long" "unsigned long long" "float" "double")
+))
+
+(fn basic-types () (array string) (
+    (array "c-char" "c-schar" "c-uchar" "c-short" "c-ushort" "c-int" "c-uint" "c-long" "c-ulong"
+        "c-longlong" "c-ulonglong" "c-float" "c-double")
+))
+
+(fn lookup ((param keys (array string)) (param values (array string)) (param key string)) string (
+    (each-index index (len keys)
+        (return-if (= (at keys index) key) (at values index)))
+    ""
+))
+
+; The ovo C type for C type `ty` ("const char *", "size_t", a typedef...),
+; or "" when there is none. `result` allows `char *` (copied); as a
+; parameter C might write through it.
+(fn ovo-c-type ((param ty string) (param typedefs Typedefs) (param result bool)) string (
+    (let name (trim ty))
+    (when (and (strs.starts-with name "const ") (not (strs.ends-with name "*")))
+        (set name (trim (strs.substring name 6 (len name)))))
+    (return-if (= name "const char *") "c-string")
+    (return-if (= name "char *") (if result "c-string" ""))
+    (let fixed (lookup (fixed-names) (fixed-types) name))
+    (return-if (not (= fixed "")) fixed)
+    (let basic (lookup (basic-names) (basic-types) name))
+    (return-if (not (= basic "")) basic)
+    (let target (lookup (. typedefs names) (. typedefs targets) name))
+    (return-if (or (= target "") (= target name)) "")
+    (ovo-c-type target typedefs result)
+))
+
+; The ovo opaque type for C pointer type `ty` (`thing *`, `struct thing *`,
+; `const FILE *`, or a typedef of one), or "": the pointer must be to a
+; named struct or typedef that is not itself a C type ovo knows.
+(fn opaque-name ((param ty string) (param typedefs Typedefs)) string (
+    (let name (trim ty))
+    (when (strs.starts-with name "const ") (set name (trim (strs.substring name 6 (len name)))))
+    (unless (strs.ends-with name " *")
+        (let target (lookup (. typedefs names) (. typedefs targets) name))
+        (return (if (or (= target "") (= target name)) "" (opaque-name target typedefs))))
+    (let base (trim (strs.substring name 0 (- (len name) 2))))
+    (when (strs.starts-with base "const ") (set base (trim (strs.substring base 6 (len base)))))
+    (when (strs.starts-with base "struct ") (set base (trim (strs.substring base 7 (len base)))))
+    (return-if (or (= base "") (strs.ends-with base "*") (>= (strs.index-of base " ") 0)
+        (>= (strs.index-of base "(") 0) (contains (array "void" "char" "_Bool" "bool") base)
+        (not (= (ovo-c-type base typedefs false) "")))
+        "")
+    (ovo-name base)
+))
+
+; --- names --------------------------------------------------------------------
+
+(fn reserved-names () (array string) (
+    (array "fn" "struct" "enum" "match" "case" "else" "return" "let" "set" "if" "while" "do" "and" "or"
+        "not" "set-field" "array" "at" "set-at" "push" "len" "str" "print" "println" "eprint"
+        "eprintln" "param" "field" "import" "export" "export-package" "export-super" "export-in"
+        "include" "decl" "macro" "quasi" "unquote" "unquote-splice" "true" "false" "unit" "replace"
+        "insert" "slice" "min" "max" "contains" "starts-with" "ends-with" "split" "join" "remove"
+        "write-file" "append-file" "run-process" "abs" "sqrt" "upper" "lower" "trim" "parse-int"
+        "parse-float" "to-int" "to-float" "read-file" "read-lines" "file-exists?" "remove-file" "chars"
+        "whitespace?" "bytes" "ord" "chr" "exit" "gensym" "opaque" "c-struct" "callback" "c-function"
+        "null?")
+))
+
+; C name -> ovo name: '_' becomes '-' after the leading underscores.
+(fn ovo-name ((param c-name string)) string (
+    (let items (chars c-name))
+    (let parts (array string) (array))
+    (let leading true)
+    (each ch items
+        (unless (= ch "_") (set leading false))
+        (push parts (if (and (= ch "_") (not leading)) "-" ch)))
+    (let name (join parts ""))
+    (if (contains (reserved-names) name) (+ "c-" name) name)
+))
+
+; --- output -------------------------------------------------------------------
+
+; The decl for `function`, or "; skipped: ..." explaining why there is none.
+; The decl for `function`, adding the opaque types it uses to `opaques`.
+(fn render ((param function CFunction) (param typedefs Typedefs) (param opaques (array string))) string (
+    (let c-name (. function name))
+    (return-if (. function static) (+ "; skipped " c-name ": static (not linkable)"))
+    (return-if (. function variadic) (+ "; skipped " c-name ": variadic"))
+    (let params (array string) (array))
+    (each-index index (len (. function params))
+        (let parameter (at (. function params) index))
+        (let ty (ovo-c-type (. parameter sugared) typedefs false))
+        (when (= ty "") (set ty (ovo-c-type (. parameter desugared) typedefs false)))
+        (when (= ty "")
+            (let pointer (opaque-name (. parameter sugared) typedefs))
+            (when (= pointer "") (set pointer (opaque-name (. parameter desugared) typedefs)))
+            (unless (= pointer "")
+                (add-opaque opaques pointer)
+                (set ty pointer)))
+        (return-if (= ty "")
+            (+ "; skipped " c-name ": parameter " (str (+ index 1)) " has type '" (. parameter sugared)
+                "'" (if (strs.ends-with (trim (. parameter sugared)) "char *") " (C may write to it)" "")))
+        (let name (if (= (. parameter name) "") (+ "arg" (str (+ index 1))) (ovo-name (. parameter name))))
+        (push params (+ "(param " name " " ty ")")))
+    (let result (if (= (. function result) "void") "Unit" (ovo-c-type (. function result) typedefs true)))
+    (when (= result "")
+        (set result (opaque-name (. function result) typedefs))
+        (unless (= result "") (add-opaque opaques result)))
+    (return-if (= result "")
+        (+ "; skipped " c-name ": result type '" (. function result) "'")
+    )
+    (let name (ovo-name c-name))
+    (let symbol (if (strs.starts-with name "c-") (+ " (symbol \"" c-name "\")") ""))
+    (+ "(decl " name " (" (join params " ") ") " result symbol ")")
+))
+
+(fn add-opaque ((param opaques (array string)) (param name string)) Unit (
+    (unless (contains opaques name) (push opaques name))
+))
+
+(fn render-all ((param dump Dump) (param header string)) string (
+    (let opaques (array string) (array))
+    (let decls (array string) (array))
+    (let skipped (array string) (array))
+    (let seen (array string) (array))
+    (each function (. dump functions)
+        (unless (contains seen (. function name))
+            (push seen (. function name))
+            (let text (render function (. dump typedefs) opaques))
+            (if (strs.starts-with text ";") (push skipped text) (push decls text))
+        ))
+    (let out (array string)
+        (array (+ "; Generated by `ovos bindgen " header "`: the functions " (paths.file-name header) " declares.")
+            "; Link the library they come from, e.g. with (native (libs \"...\")) in ovos.ovo." ""))
+    ; C struct pointers become opaque types (write a c-struct to see fields)
+    (let types (array string) (array))
+    (each name opaques (push types (+ "(opaque " name ")")))
+    (push-all! types decls)
+    (if (> (len decls) 0)
+        (push out (+ "(export\n    " (join types "\n    ") ")"))
+        (push out "; no function could be bound"))
+    (when (> (len skipped) 0)
+        (push out "")
+        (push out "; Not bound (declare them by hand, with a C wrapper if needed):")
+        (push out (join skipped "\n")))
+    (+ (join out "\n") "\n")
+))
+
+; --- command ------------------------------------------------------------------
+
+(fn usage () string (
+    "usage: ovos bindgen <header.h> [-o <file.ovo>] [--cc <clang>] [-I<dir>]... [-D<name>[=<value>]]..."
+))
+
+(export (fn run-bindgen ((param args (array string))) Unit (
+    (let header "")
+    (let output "")
+    (let cc "clang-18")
+    (let flags (array string) (array))
+    (let index 0)
+    (while (< index (len args))
+        (let arg (at args index))
+        (if (or (= arg "-o") (= arg "--cc"))
+            (do
+                (when (>= (+ index 1) (len args)) (die (+ "missing value after " arg "\n" (usage))))
+                (if (= arg "-o") (set output (at args (+ index 1))) (set cc (at args (+ index 1))))
+                (inc! index)
+            )
+            (if (or (strs.starts-with arg "-I") (strs.starts-with arg "-D"))
+                (push flags arg)
+                (if (or (strs.starts-with arg "-") (not (= header "")))
+                    (die (+ "unexpected argument '" arg "'\n" (usage)))
+                    (set header arg))))
+        (inc! index))
+    (when (= header "") (die (usage)))
+    (when (not (io.file-exists? header)) (die (+ "no such header '" header "'")))
+    (when (and (not (= output "")) (not (= (paths.directory output) "")))
+        (io.run-process "mkdir" (array "-p" (paths.directory output))) unit)
+    (let dump-file (if (= output "") ".ovos-bindgen.ast" (+ output ".ast")))
+    (let command (array string)
+        (array "-c" "cc=$1; out=$2; shift 2; \"$cc\" -Xclang -ast-dump -fsyntax-only -fno-color-diagnostics -x c \"$@\" > \"$out\""
+            "sh" cc dump-file))
+    (each-index k (len flags)
+        (push command (at flags k)))
+    (push command header)
+    (let status (io.run-process "sh" command))
+    (when (not (= status 0))
+        (when (io.file-exists? dump-file) (io.remove-file dump-file))
+        (die (+ cc " could not parse '" header "'")))
+    (let text (render-all (read-dump (io.read-lines dump-file) header) header))
+    (io.remove-file dump-file)
+    (if (= output "") (print "{}" text) (io.write-file output text))
+)))

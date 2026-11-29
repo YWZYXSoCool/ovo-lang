@@ -1,0 +1,3 @@
+tests/modules/export-super-outside/main.ovo:2:33: error: 'hidden' is exported by module 'tests/modules/export-super-outside/lib/inner.ovo' only within directory 'tests/modules/export-super-outside/lib'
+(fn main () Unit ((println "{}" (inner.hidden))))
+                                ^
