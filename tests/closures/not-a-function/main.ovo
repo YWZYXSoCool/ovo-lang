@@ -1,0 +1,4 @@
+(fn main () Unit (
+    (let n 1)
+    (println "{}" (n 2))
+))

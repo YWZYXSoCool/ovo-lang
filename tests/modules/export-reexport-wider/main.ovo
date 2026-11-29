@@ -1,0 +1,2 @@
+(import "@util/api.ovo" api)
+(fn main () Unit ())

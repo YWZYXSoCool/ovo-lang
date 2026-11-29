@@ -1,0 +1,2 @@
+(export-super
+    (struct Secret ((field x int))))

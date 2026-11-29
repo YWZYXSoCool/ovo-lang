@@ -1,0 +1,229 @@
+; Compile-time interpreter: builtins and the expander's entry points.
+
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../modules.ovo" _ *)
+(import "machine.ovo" _ *)
+(import "@std/macros.ovo" _ (when return-if return-unless each-index inc!))
+
+; --- builtins ---------------------------------------------------------------------
+
+(fn plain-int-literal? ((param text string)) bool (
+    (let items (chars text))
+    (let start (if (and (> (len items) 0) (or (= (at items 0) "+") (= (at items 0) "-"))) 1 0))
+    (return-if (>= start (len items)) false)
+    (let index start)
+    (while (< index (len items))
+        (return-unless (contains "0123456789" (at items index)) false)
+        (inc! index)
+    )
+    ; within range: compare the digits (leading zeros dropped) with the limit
+    (let digits (drop-chars text start))
+    (while (and (> (len digits) 1) (starts-with digits "0"))
+        (set digits (drop-chars digits 1))
+    )
+    (let limit (if (= (at items 0) "-") "9223372036854775808" "9223372036854775807"))
+    (or (< (len digits) (len limit)) (and (= (len digits) (len limit)) (<= digits limit)))
+))
+
+; f64::from_str's grammar (see the C runtime's ovo_parse_float).
+(fn plain-float-literal? ((param text string)) bool (
+    (let body text)
+    (when (or (starts-with body "+") (starts-with body "-")) (set body (drop-chars body 1)))
+    (return-if (contains (array "inf" "infinity" "nan") (lower body)) true)
+    (let items (chars body))
+    (let index 0)
+    (let digits 0)
+    (while (and (< index (len items)) (contains "0123456789" (at items index)))
+        (inc! index)
+        (inc! digits)
+    )
+    (when (and (< index (len items)) (= (at items index) "."))
+        (inc! index)
+        (while (and (< index (len items)) (contains "0123456789" (at items index)))
+            (inc! index)
+            (inc! digits)
+        ))
+    (return-if (= digits 0) false)
+    (when (and (< index (len items)) (or (= (at items index) "e") (= (at items index) "E")))
+        (inc! index)
+        (when (and (< index (len items)) (or (= (at items index) "+") (= (at items index) "-")))
+            (inc! index))
+        (let exponent 0)
+        (while (and (< index (len items)) (contains "0123456789" (at items index)))
+            (inc! index)
+            (inc! exponent)
+        )
+        (return-if (= exponent 0) false))
+    (= index (len items))
+))
+
+(export (fn eval-builtin ((param m Machine) (param name string) (param values (array Value)) (param span Span)) Value (
+    (let a (if (> (len values) 0) (at values 0) (VUnit)))
+    (let b (if (> (len values) 1) (at values 1) (VUnit)))
+    (match name
+        (case "abs"
+            (match a
+                (case VInt (n) (if (= n (int-min)) (stop m span "integer overflow") (VInt (abs n))))
+                (else (VFloat (abs (float-of a))))
+            )
+        )
+        (case "min" (extremum m values true))
+        (case "max" (extremum m values false))
+        (case "sqrt"
+            (match a
+                (case VInt (n) (VFloat (sqrt n)))
+                (else (VFloat (sqrt (float-of a))))
+            )
+        )
+        ; no C pointer exists while macros run
+        (case "null?" (VBool false))
+        (case "c-function" (stop m span "C functions are not available during macro expansion"))
+        (case "upper" (VStr (upper (str-of a))))
+        (case "lower" (VStr (lower (str-of a))))
+        (case "trim" (VStr (trim (str-of a))))
+        (case "chars" (string-array m (chars (str-of a))))
+        (case "whitespace?" (VBool (whitespace? (str-of a))))
+        (case "bytes"
+            (let items (bytes (str-of a)))
+            (let values-out (array Value) (array))
+            (each-index index (len items)
+                (push values-out (VInt (at items index)))
+            )
+            (alloc m "" values-out)
+        )
+        (case "ord"
+            (let text (str-of a))
+            (if (= (len text) 1)
+                (VInt (ord text))
+                (stop m span
+                    (+ "ord expects a single-character string, found " (str (len text))
+                        " character(s)")))
+        )
+        (case "chr"
+            (let code (int-of a))
+            (if (or (< code 0) (> code 1114111) (and (>= code 55296) (<= code 57343)))
+                (stop m span (+ "chr expects a Unicode scalar value, found " (str code)))
+                (VStr (chr code)))
+        )
+        (case "contains"
+            (match a
+                (case VStr (text) (VBool (contains text (str-of b))))
+                (else
+                    (let items (. (object m a) items))
+                    (each-index index (len items)
+                        (return-if (values-equal m (at items index) b) (VBool true))
+                    )
+                    (VBool false)
+                )
+            )
+        )
+        (case "starts-with" (VBool (starts-with (str-of a) (str-of b))))
+        (case "ends-with" (VBool (ends-with (str-of a) (str-of b))))
+        (case "split"
+            (if (= (str-of b) "")
+                (stop m span "split separator cannot be empty")
+                (string-array m (split (str-of a) (str-of b))))
+        )
+        (case "join" (VStr (join (strings-of m a) (str-of b))))
+        (case "replace"
+            (if (= (str-of b) "")
+                (stop m span "replace source cannot be empty")
+                (VStr (replace (str-of a) (str-of b) (str-of (at values 2)))))
+        )
+        (case "insert"
+            (let items (. (object m a) items))
+            (let position (int-of b))
+            (if (or (< position 0) (> position (len items)))
+                (stop m span
+                    (+ "insert index " (str position) " is out of bounds (length " (str (len items)) ")"))
+                (do
+                    (insert items position (at values 2))
+                    (VUnit)
+                ))
+        )
+        (case "remove"
+            (let items (. (object m a) items))
+            (let position (int-of b))
+            (if (or (< position 0) (>= position (len items)))
+                (stop m span
+                    (+ "remove index " (str position) " is out of bounds (length " (str (len items)) ")"))
+                (do
+                    (remove items position)
+                    (VUnit)
+                ))
+        )
+        (case "slice"
+            (let items (. (object m a) items))
+            (let start (int-of b))
+            (let end (int-of (at values 2)))
+            (if (or (< start 0) (< end start) (> end (len items)))
+                (stop m span
+                    (+ "slice range " (str start) ".." (str end) " is out of bounds (length "
+                        (str (len items)) ")"))
+                (alloc m "" (slice items start end)))
+        )
+        (case "parse-int"
+            (if (plain-int-literal? (str-of a))
+                (VInt (parse-int (str-of a)))
+                (stop m span (+ "cannot parse " (quoted (str-of a)) " as int")))
+        )
+        (case "parse-float"
+            (if (plain-float-literal? (str-of a))
+                (VFloat (parse-float (str-of a)))
+                (stop m span (+ "cannot parse " (quoted (str-of a)) " as float")))
+        )
+        (case "to-int"
+            (let x (float-of a))
+            (return-if (not (= x x))
+                (stop m span (+ "cannot convert " (str x) " to int: not a finite float")))
+            (return-if (or (= x (/ 1.0 0.0)) (= x (/ -1.0 0.0)))
+                (stop m span (+ "cannot convert " (str x) " to int: not a finite float")))
+            (if (or (< x -9223372036854775808.0) (>= x 9223372036854775808.0))
+                (stop m span (+ "cannot convert " (str x) " to int: out of range"))
+                (VInt (to-int x)))
+        )
+        (case "to-float" (VFloat (to-float (int-of a))))
+        (else
+            (stop m span (+ "'" name "' is not available during macro expansion"))
+        )
+    )
+)))
+
+(fn extremum ((param m Machine) (param values (array Value)) (param is-min bool)) Value (
+    (let acc (at values 0))
+    (let index 1)
+    (while (< index (len values))
+        (let next (at values index))
+        (set acc
+            (match acc
+                (case VInt (n)
+                    (VInt (if is-min (min n (int-of next)) (max n (int-of next))))
+                )
+                (else
+                    (VFloat
+                        (if is-min
+                            (min (float-of acc) (float-of next))
+                            (max (float-of acc) (float-of next))))
+                )
+            ))
+        (inc! index)
+    )
+    acc
+))
+
+; --- for the expander --------------------------------------------------------------
+
+(export (fn alloc-struct ((param m Machine) (param type-name string) (param items (array Value))) Value (
+    (alloc m type-name items)
+)))
+
+(export (fn heap-items ((param m Machine) (param value Value)) (array Value) (
+    (. (object m value) items)
+)))
+
+(export (fn int-value ((param value Value)) int ((int-of value))))
+
+(export (fn string-value ((param value Value)) string ((str-of value))))

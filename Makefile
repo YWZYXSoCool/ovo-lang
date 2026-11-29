@@ -21,6 +21,8 @@ STAGE1 := $(BUILD)/stage1/ovos
 
 COMPILER_SOURCES := $(shell find compilers/$(CURRENT) -name '*.ovo' -o -name '*.c' -o -name '*.h')
 OVOS_SOURCES := $(shell find ovos/src -name '*.ovo') ovos/ovos.ovo
+# stage 1 ovos is built by ovoc-v2 against the current standard library
+STD_SOURCES := $(shell find compilers/$(CURRENT)/std -name '*.ovo')
 
 .PHONY: all clean
 
@@ -58,11 +60,11 @@ define toolchain
 endef
 
 # Stage 1: ovos built by the last retired compiler, driving it.
-$(STAGE1): $(CHAIN)/ovoc-v2 $(OVOS_SOURCES)
-	$(call toolchain,$(BUILD)/toolchain-stage1,$(CHAIN)/ovoc-v2,$(CHAIN)/v2/compilers/v2/runtime,$(CHAIN)/v2/compilers/v2/std)
+$(STAGE1): $(CHAIN)/ovoc-v2 $(OVOS_SOURCES) $(STD_SOURCES)
+	$(call toolchain,$(BUILD)/toolchain-stage1,$(CHAIN)/ovoc-v2,$(CHAIN)/v2/compilers/v2/runtime,$(ROOT)/compilers/$(CURRENT)/std)
 	mkdir -p $(dir $@)
 	$(CHAIN)/ovoc-v2 build ovos/src/main.ovo -o $@ --pkg toolchain=$(BUILD)/toolchain-stage1 \
-	    --runtime $(CHAIN)/v2/compilers/v2/runtime --std $(CHAIN)/v2/compilers/v2/std --cc $(CLANG)
+	    --runtime $(CHAIN)/v2/compilers/v2/runtime --std $(ROOT)/compilers/$(CURRENT)/std --cc $(CLANG)
 
 # The compiler package, built by ovos.
 $(OVOC): $(STAGE1) $(COMPILER_SOURCES)

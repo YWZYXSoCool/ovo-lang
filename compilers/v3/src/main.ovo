@@ -3,12 +3,12 @@
 ; docs/ovos.md); the source is otherwise v2's.
 
 (import "driver.ovo" _ *)
+(import "@std/macros.ovo" _ (return-if))
 
 (fn main ((param args (array string))) Unit (
-    (if (= (len args) 0)
-        (return (print-usage))
-        unit
+    (return-if (= (len args) 0)
+        (print-usage)
     )
-    (if (run-command (at args 0) (slice args 1 (len args))) (return) unit)
+    (return-if (run-command (at args 0) (slice args 1 (len args))))
     (run-parser (at args 0))
 ))

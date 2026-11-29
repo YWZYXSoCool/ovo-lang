@@ -1,6 +1,6 @@
 ; Command line: check, expand, build and the parse-only mode.
 
-(import "llvm-module.ovo" _ *)
+(import "llvm/module.ovo" _ *)
 (import "modules.ovo" _ *)
 (import "sources.ovo" _ *)
 (import "surface.ovo" _ *)
@@ -9,6 +9,7 @@
 (import "expand.ovo" _ *)
 (import "pretty.ovo" _ *)
 (import "util.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if each-index inc!))
 
 (export (fn default-std-dir () string (
     "compilers/v3/std"
@@ -53,10 +54,9 @@
         (let arg (at args index))
         (if (contains (array "-o" "--runtime" "--cc" "--std" "--link" "--pkg") arg)
             (do
-                (if (>= (+ index 1) (len args)) (usage-error (+ "missing value after " arg)) unit)
-                (if (and (not building) (contains (array "-o" "--runtime" "--cc" "--link") arg))
-                    (usage-error (+ arg " is only valid for build"))
-                    unit)
+                (when (>= (+ index 1) (len args)) (usage-error (+ "missing value after " arg)))
+                (when (and (not building) (contains (array "-o" "--runtime" "--cc" "--link") arg))
+                    (usage-error (+ arg " is only valid for build")))
                 (let value (at args (+ index 1)))
                 (match arg
                     (case "-o" (set-field options output value))
@@ -76,21 +76,21 @@
                     (if (or (starts-with arg "-") (not (= (. options input) "")))
                         (usage-error (+ "unexpected argument '" arg "'"))
                         (set-field options input arg)))
-                (set index (+ index 1))
+                (inc! index)
             ))
     )
-    (if (= (. options input) "") (usage-error "missing input file") unit)
-    (if (and building (= (. options output) "")) (usage-error "missing -o <output>") unit)
+    (when (= (. options input) "") (usage-error "missing input file"))
+    (when (and building (= (. options output) "")) (usage-error "missing -o <output>"))
     options
 ))
 
 ; --pkg <name>=<dir>; a later --pkg for the same name wins.
 (fn add-package ((param packages Packages) (param spec string)) Unit (
     (let equals (index-of-char spec "="))
-    (if (< equals 1) (usage-error (+ "--pkg expects <name>=<dir>, found '" spec "'")) unit)
+    (when (< equals 1) (usage-error (+ "--pkg expects <name>=<dir>, found '" spec "'")))
     (let name (take-chars spec equals))
     (let dir (drop-chars spec (+ equals 1)))
-    (if (= dir "") (usage-error (+ "--pkg expects <name>=<dir>, found '" spec "'")) unit)
+    (when (= dir "") (usage-error (+ "--pkg expects <name>=<dir>, found '" spec "'")))
     (let existing (index-of (. packages names) name))
     (if (>= existing 0)
         (set-at (. packages dirs) existing dir)
@@ -101,19 +101,16 @@
 ))
 
 (fn report-and-exit ((param loaded Loaded) (param f Fail)) Unit (
-    (if (. f failed)
-        (do
-            (eprint "{}" (render-compile-error (. loaded sources) f))
-            (exit 1)
-        )
-        unit)
+    (when (. f failed)
+        (eprint "{}" (render-compile-error (. loaded sources) f))
+        (exit 1))
 ))
 
 ; Loading and macro expansion (shared by every command).
 (fn load-and-expand ((param options Options)) Loaded (
     (let loaded (load-program (. options input) (. options packages)))
     (let f (. loaded f))
-    (if (. f failed) unit (expand-macros loaded f))
+    (unless (. f failed) (expand-macros loaded f))
     (report-and-exit loaded f)
     loaded
 ))
@@ -122,7 +119,7 @@
     (let loaded (load-and-expand options))
     (let f (. loaded f))
     (let program (build-modules f loaded))
-    (if (. f failed) unit (do (check-program-with f program (syntax-enum-name loaded) true) unit))
+    (unless (. f failed) (check-program-with f program (syntax-enum-name loaded) true) unit)
     (report-and-exit loaded f)
 ))
 
@@ -143,22 +140,16 @@
             (check-program-with f program (syntax-enum-name loaded) true)))
     (report-and-exit loaded f)
     (let g (generate-module cx program (. loaded sources)))
-    (if (. g failed)
-        (do
-            (eprintln "{}: error: {}" (. options input) (. g message))
-            (exit 2)
-        )
-        unit)
+    (when (. g failed)
+        (eprintln "{}: error: {}" (. options input) (. g message))
+        (exit 2))
     (module-text g)
 ))
 
 (fn require-tool ((param tool string) (param what string) (param hint string)) Unit (
-    (if (= (run-process "sh" (array "-c" "command -v \"$0\" > /dev/null" tool)) 0)
-        unit
-        (do
-            (eprintln "error: {} '{}' not found; {}" what tool hint)
-            (exit 1)
-        ))
+    (unless (= (run-process "sh" (array "-c" "command -v \"$0\" > /dev/null" tool)) 0)
+        (eprintln "error: {} '{}' not found; {}" what tool hint)
+        (exit 1))
 ))
 
 ; build: writes an executable linked with the runtime library
@@ -168,9 +159,8 @@
 ; implementing external decls to clang.
 (fn run-build ((param options Options)) Unit (
     (let text (compile-to-llvm options))
-    (if (. options emit-llvm)
-        (return (write-file (. options output) text))
-        unit)
+    (return-if (. options emit-llvm)
+        (write-file (. options output) text))
     (let runtime (. options runtime))
     (let cc (. options cc))
     ; A missing tool would otherwise be a runtime error inside this file.
@@ -178,26 +168,19 @@
     (require-tool "make" "build tool" "it is needed to build the runtime library")
     ; make rebuilds libovort.a only when a runtime source changed.
     (let made (run-process "make" (array "-s" "-C" runtime (+ "CC=" cc))))
-    (if (= made 0)
-        unit
-        (do
-            (eprintln "error: building the runtime library in '{}' failed (make exit status {})"
-                runtime made)
-            (exit 1)
-        ))
+    (unless (= made 0)
+        (eprintln "error: building the runtime library in '{}' failed (make exit status {})"
+            runtime made)
+        (exit 1))
     (let ir-path (+ (. options output) ".ll"))
     (write-file ir-path text)
     (let clang-args (array string) (array "-O2" ir-path))
-    (let index 0)
-    (while (< index (len (. options links)))
+    (each-index index (len (. options links))
         (push clang-args (at (. options links) index))
-        (set index (+ index 1))
     )
     (let tail (array (+ runtime "/libovort.a") "-lgc" "-lm" "-lpthread" "-o" (. options output)))
-    (set index 0)
-    (while (< index (len tail))
+    (each-index index (len tail)
         (push clang-args (at tail index))
-        (set index (+ index 1))
     )
     (let status (run-process cc clang-args))
     (if (= status 0)
@@ -211,7 +194,7 @@
 
 ; check, expand and build, or "" when `command` is none of them.
 (export (fn run-command ((param command string) (param args (array string))) bool (
-    (if (not (contains (array "check" "expand" "build") command)) (return false) unit)
+    (return-if (not (contains (array "check" "expand" "build") command)) false)
     (let options (parse-options command args))
     (match command
         (case "check" (run-check options))
@@ -222,10 +205,8 @@
 )))
 
 (fn print-nodes ((param nodes (array Node))) Unit (
-    (let index 0)
-    (while (< index (len nodes))
+    (each-index index (len nodes)
         (println "{}" (at nodes index))
-        (set index (+ index 1))
     )
 ))
 
@@ -263,4 +244,3 @@
         )
     )
 )))
-

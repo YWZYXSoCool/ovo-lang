@@ -1,0 +1,184 @@
+; Module name resolution: public interfaces and the driver.
+
+(import "../sources.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "bindings.ovo" _ *)
+(import "rewrite.ovo" _ *)
+(import "@std/macros.ovo" _ (when return-if return-unless each-index each inc!))
+
+; --- 6: public interfaces ---------------------------------------------------------
+;
+; An exported definition may only mention types that every module able to
+; use the definition can use too (Rust's private-in-public rule).
+
+; The scope of the struct or enum with internal name `internal` as its
+; defining module exports it (that module's own scope when it does not), or
+; a Binding with kind "" for other names.
+(fn type-binding ((param r Resolver) (param internal string)) Binding (
+    (each-index index (len (. r scopes))
+        (let scope (scope-of r index))
+        (let local (find-binding-internal (. scope locals) internal))
+        (when (and (>= local 0)
+            (or (= (. (at (. scope locals) local) kind) "struct")
+                (= (. (at (. scope locals) local) kind) "enum")))
+            (let exported (find-binding-internal (. scope exports) internal))
+            (return
+                (if (>= exported 0) (at (. scope exports) exported) (at (. scope locals) local))))
+    )
+    (Binding internal internal "" -1 (public-vis))
+))
+
+; The first type in `ty` that is less visible than `vis`, or a Binding with
+; kind "".
+(fn narrower-type-in ((param r Resolver) (param vis Vis) (param ty TypeX)) Binding (
+    (match ty
+        (case TArray (inner span) (narrower-type-in r vis inner))
+        (case TFn (params ret span)
+            (each param-ty params
+                (let found (narrower-type-in r vis param-ty))
+                (return-unless (= (. found kind) "") found))
+            (narrower-type-in r vis ret)
+        )
+        (case TName (name span)
+            (let found (type-binding r name))
+            (if (or (= (. found kind) "") (vis-within? vis (. found vis)))
+                (Binding name name "" -1 (public-vis))
+                found)
+        )
+    )
+))
+
+; The scope `internal` is exported to from `module`, or kind "module" when
+; it is not exported.
+(fn export-vis-of ((param r Resolver) (param module int) (param internal string)) Vis (
+    (let exports (. (scope-of r module) exports))
+    (let found (find-binding-internal exports internal))
+    (if (>= found 0) (. (at exports found) vis) (module-vis (module-of r module)))
+))
+
+(fn check-types-visible ((param r Resolver) (param module int) (param span Span) (param kind string) (param name string) (param types (array TypeX))) Unit (
+    (let vis (export-vis-of r module name))
+    (return-if (= (. vis kind) "module"))
+    (each-index index (len types)
+        (let narrow (narrower-type-in r vis (at types index)))
+        (return-unless (= (. narrow kind) "")
+            (fail-at (. r f) span
+                (if (and (= (. narrow module) module) (= (. (. narrow vis) kind) "module"))
+                    (+ "exported " kind " '" (short-name name) "' exposes the private type '"
+                        (short-name (. narrow internal)) "'; export it too")
+                    (+ "exported " kind " '" (short-name name) "' is visible "
+                        (describe-vis vis) " but exposes the type '" (short-name (. narrow internal))
+                        "', which is visible only " (describe-vis (. narrow vis))))))
+    )
+))
+
+(fn check-public-interfaces ((param r Resolver) (param module int)) Unit (
+    (let program (at (. r programs) module))
+    (each function (. program fns)
+        (let types (array TypeX) (array))
+        (each-index param-index (len (. function params))
+            (push types (. (at (. function params) param-index) ty))
+        )
+        (push types (. function ret))
+        (check-types-visible r module (. function span) "function" (. function name) types)
+        (return-if (. (. r f) failed))
+    )
+    (each structure (. program structs)
+        (let types (array TypeX) (array))
+        (each-index field-index (len (. structure fields))
+            (push types (. (at (. structure fields) field-index) ty))
+        )
+        (check-types-visible r module (. structure span) "struct" (. structure name) types)
+        (return-if (. (. r f) failed))
+    )
+    (each enumeration (. program enums)
+        (let types (array TypeX) (array))
+        (each-index variant-index (len (. enumeration variants))
+            (let payload (. (at (. enumeration variants) variant-index) payload))
+            (each-index payload-index (len payload)
+                (push types (at payload payload-index))
+            )
+        )
+        (check-types-visible r module (. enumeration span) "enum" (. enumeration name) types)
+        (return-if (. (. r f) failed))
+    )
+))
+
+; --- driver -----------------------------------------------------------------------
+
+; Index of @std/syntax.ovo among the loaded modules, or -1.
+(export (fn syntax-module ((param loaded Loaded)) int (
+    (module-index-of loaded (normalize-path (+ (. loaded std-dir) "/syntax.ovo")))
+)))
+
+; Resolves names across the per-module programs of the `active` modules
+; (an import-closed set) and merges them into one program.
+(export (fn resolve-modules (
+    (param f Fail)
+    (param loaded Loaded)
+    (param programs (array Program))
+    (param active (array bool))
+) Program (
+    (let syntax (syntax-module loaded))
+    (let prefix (if (< syntax 0) "-" (. (at (. loaded modules) syntax) prefix)))
+    (let r (Resolver f loaded programs (array) (array) active prefix (array)))
+    (let count (len programs))
+    (let index 0)
+    (each-index index count
+        (push (. r scopes) (ModScope (array) (array) (array) (array)))
+    )
+    (each-index index count
+        (collect-locals r index)
+    )
+    (each-index index count
+        (collect-own-exports r index)
+    )
+    (resolve-reexports r)
+    (set index 0)
+    (while (and (< index count) (not (. f failed)))
+        (when (at active index) (check-imports r index))
+        (inc! index)
+    )
+    (set index 0)
+    (while (and (< index count) (not (. f failed)))
+        (when (at active index) (rewrite-module r index))
+        (inc! index)
+    )
+    (set index 0)
+    (while (and (< index count) (not (. f failed)))
+        (when (at active index) (check-public-interfaces r index))
+        (inc! index)
+    )
+    (let merged (Program (array) (array) (array)))
+    (each-index index count
+        (let program (if (at active index) (at programs index) (Program (array) (array) (array))))
+        (each-index k (len (. program fns))
+            (push (. merged fns) (at (. program fns) k))
+        )
+        (each-index k (len (. program structs))
+            (push (. merged structs) (at (. program structs) k))
+        )
+        (each-index k (len (. program enums))
+            (push (. merged enums) (at (. program enums) k))
+        )
+    )
+    merged
+)))
+
+; Builds each module's Program and resolves them into one; diagnostics go
+; to `f` (loading must have succeeded).
+(export (fn build-modules ((param f Fail) (param loaded Loaded)) Program (
+    (let programs (array Program) (array))
+    (each-index index (len (. loaded modules))
+        (push programs (build-program f (. (at (. loaded modules) index) nodes)))
+        (return-if (. f failed) (Program (array) (array) (array)))
+    )
+    (let active (array bool) (array))
+    (each-index index (len programs)
+        (push active true)
+    )
+    (resolve-modules f loaded programs active)
+)))

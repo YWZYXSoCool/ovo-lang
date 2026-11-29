@@ -1,0 +1,21 @@
+(import "@std/syntax.ovo" _ *)
+
+(fn map-nodes ((param items (array Syntax)) (param f (fn (Syntax) Syntax))) (array Syntax) (
+    (let out (array Syntax) (array))
+    (let i 0)
+    (while (< i (len items))
+        (push out (f (at items i)))
+        (set i (+ i 1)))
+    out
+))
+
+(export
+    ; (doubled a b c): (array (* 2 a) (* 2 b) (* 2 c)), built with a closure
+    ; while the macro runs
+    (macro doubled ((param items (array Syntax))) Syntax (
+        (let two (atom "2"))
+        (list-node
+            (concat (array (array (atom "array"))
+                (map-nodes items (lambda ((param e Syntax)) Syntax ((quasi (* (unquote two) (unquote e)))))))))
+    ))
+)

@@ -1,0 +1,5 @@
+(import "@util/api.ovo" api)
+(fn main () Unit (
+    (println "{}" (api.value))
+    (println "{}" (api.helper))
+))

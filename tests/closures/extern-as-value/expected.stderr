@@ -1,0 +1,3 @@
+tests/closures/extern-as-value/main.ovo:2:26: error: external function 'strlen' cannot be used as a value; wrap it in a lambda
+(fn main () Unit ((let f strlen)))
+                         ^

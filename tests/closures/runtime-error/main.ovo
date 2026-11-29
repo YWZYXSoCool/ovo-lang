@@ -1,0 +1,5 @@
+(fn apply ((param f (fn (int) int)) (param x int)) int ((f x)))
+(fn main () Unit (
+    (let items (array 1 2))
+    (println "{}" (apply (lambda ((param i int)) int ((at items i))) 5))
+))

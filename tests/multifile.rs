@@ -2,9 +2,10 @@
 //! seed has neither `include` nor modules).
 //!
 //! Each directory in `tests/include/` (v0 onwards), `tests/modules/`,
-//! `tests/std/` (v1 onwards) and `tests/macros/` (v2 onwards; only active
-//! versions run) is a program whose entry point is `main.ovo`;
-//! an optional `build.args` adds build arguments, one per line. It is built
+//! `tests/std/` (v1 onwards), `tests/macros/` (v2 onwards) and
+//! `tests/closures/` (v3 onwards; only active versions run) is a program whose entry point is `main.ovo`;
+//! an optional `build.args` adds build arguments, one per line (`check`
+//! gets the `--pkg`/`--std` pairs among them). It is built
 //! with each version's native compiler (the chain from tests/common) and
 //! run; the result must match `expected.stdout`, `expected.stderr` and
 //! `expected.status` (missing: empty, empty, 0); a version whose behavior
@@ -106,6 +107,11 @@ fn macro_programs_match_their_expectations() {
     run_program_cases("tests/macros", "v2");
 }
 
+#[test]
+fn closure_programs_match_their_expectations() {
+    run_program_cases("tests/closures", "v3");
+}
+
 /// Runs every case under `root` with the versions from `first` onwards.
 fn run_program_cases(root: &str, first: &str) {
     let Some(clang) = common::clang() else {
@@ -157,10 +163,17 @@ fn run_program_cases(root: &str, first: &str) {
                 .args(&extra)
                 .output()
                 .expect("cannot run the compiler");
+            // check gets the package options among them
+            let packages: Vec<&String> = extra
+                .chunks(2)
+                .filter(|pair| pair.len() == 2 && (pair[0] == "--pkg" || pair[0] == "--std"))
+                .flatten()
+                .collect();
             let check = observed(
                 &Command::new(compiler)
                     .arg("check")
                     .arg(&main)
+                    .args(&packages)
                     .output()
                     .expect("cannot run the compiler"),
             );

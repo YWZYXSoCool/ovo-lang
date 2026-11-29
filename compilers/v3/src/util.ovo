@@ -2,6 +2,7 @@
 
 (import "@std/strings.ovo" text)
 (import "syntax.ovo" _ *)
+(import "@std/macros.ovo" _ (unless return-if each-index))
 
 ; ---------------------------------------------------------------------------
 ; Diagnostics shared by surface and typeck.
@@ -23,25 +24,19 @@
 )))
 
 (export (fn fail-at ((param f Fail) (param span Span) (param message string)) Unit (
-    (if (. f failed)
-        unit
-        (do
-            (set-field f failed true)
-            (set-field f located true)
-            (set-field f message message)
-            (set-field f span span)
-        )
+    (unless (. f failed)
+        (set-field f failed true)
+        (set-field f located true)
+        (set-field f message message)
+        (set-field f span span)
     )
 )))
 
 (export (fn fail-anywhere ((param f Fail) (param message string)) Unit (
-    (if (. f failed)
-        unit
-        (do
-            (set-field f failed true)
-            (set-field f located false)
-            (set-field f message message)
-        )
+    (unless (. f failed)
+        (set-field f failed true)
+        (set-field f located false)
+        (set-field f message message)
     )
 )))
 
@@ -62,10 +57,8 @@
 )))
 
 (export (fn index-of ((param items (array string)) (param item string)) int (
-    (let index 0)
-    (while (< index (len items))
-        (if (= (at items index) item) (return index) unit)
-        (set index (+ index 1))
+    (each-index index (len items)
+        (return-if (= (at items index) item) index)
     )
     -1
 )))

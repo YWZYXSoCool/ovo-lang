@@ -10,7 +10,9 @@
 
 #![allow(dead_code)]
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -202,28 +204,94 @@ pub fn build_with(builder: Option<&Path>, version: &str, output: &Path, extra: &
     );
 }
 
-/// Native compilers for every version in the chain, built once per test
-/// binary. Index matches CHAIN.
+/// Native compilers for every version in the chain. Index matches CHAIN.
+///
+/// They are cached in `target/tmp/chain-cache`, shared by all test binaries
+/// and kept between runs: each link is keyed by a hash of its builder's key,
+/// its sources (a retired version's tree in its tag, an active version's
+/// files) and clang, the seed by a hash of the `ovo` binary. A link is
+/// rebuilt only when one of those changed.
 pub fn native_compilers(clang: &str) -> &'static [PathBuf] {
     static BUILT: OnceLock<Vec<PathBuf>> = OnceLock::new();
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     BUILT.get_or_init(|| {
-        let dir = work_dir("chain");
+        let cache = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chain-cache");
+        fs::create_dir_all(&cache).expect("cannot create the chain cache");
+        let mut key = hash_bytes(&fs::read(env!("CARGO_BIN_EXE_ovo")).expect("seed binary"));
         let mut built: Vec<PathBuf> = Vec::new();
-        for version in version_names() {
-            let output = dir.join(format!("ovoc-{}", version));
-            let runtime = runtime(version);
-            build_with(
-                built.last().map(PathBuf::as_path),
-                version,
-                &output,
-                &["--runtime", &runtime, "--cc", clang],
-            );
+        for (version, home) in CHAIN {
+            let mut hasher = DefaultHasher::new();
+            (key, *version, clang).hash(&mut hasher);
+            match home {
+                Home::Tag => tag_tree(version).hash(&mut hasher),
+                Home::Tree => hash_tree(
+                    &PathBuf::from(format!("compilers/{}", version)),
+                    &mut hasher,
+                ),
+            }
+            key = hasher.finish();
+            let prefix = format!("ovoc-{}-", version);
+            let output = cache.join(format!("{}{:016x}", prefix, key));
+            if !output.exists() {
+                let partial = cache.join(format!("{}partial-{}", prefix, std::process::id()));
+                let runtime = runtime(version);
+                build_with(
+                    built.last().map(PathBuf::as_path),
+                    version,
+                    &partial,
+                    &["--runtime", &runtime, "--cc", clang],
+                );
+                fs::rename(&partial, &output).expect("cannot store a built compiler");
+                // drop this version's stale builds
+                for entry in fs::read_dir(&cache).expect("chain cache").flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with(&prefix) && entry.path() != output {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
             built.push(output);
         }
         built
     })
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The git tree id of `compilers/<tag>` in tag `tag`.
+fn tag_tree(tag: &str) -> String {
+    let output = Command::new("git")
+        .args(["rev-parse", &format!("{}:compilers/{}", tag, tag)])
+        .output()
+        .expect("cannot run git");
+    assert!(output.status.success(), "no compilers/{} in git tag {}", tag, tag);
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Hashes the files under `dir` (paths and contents, in sorted order),
+/// skipping build products: target/ and the runtime's objects and archive.
+fn hash_tree(dir: &Path, hasher: &mut DefaultHasher) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .expect("cannot read compiler directory")
+        .map(|entry| entry.expect("directory entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name != "target" {
+                hash_tree(&path, hasher);
+            }
+        } else if !name.ends_with(".o") && !name.ends_with(".a") {
+            path.hash(hasher);
+            fs::read(&path).expect("cannot read source").hash(hasher);
+        }
+    }
 }
 
 /// The native compiler of `version`.

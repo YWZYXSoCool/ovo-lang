@@ -1,7 +1,5 @@
 ; Tokens, lexer and S-expression parser (mirrors src/lexer.rs, src/parser.rs).
 
-
-
 (export (struct Span (
     (field line int)
     (field col int)

@@ -1,0 +1,342 @@
+; Module name resolution: bindings, exports and imports.
+
+(import "../sources.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if return-unless each-index each inc! dec!))
+
+(export (struct Binding (
+    (field name string)
+    (field internal string)
+    ; "fn", "builtin" (a decl bound to the builtin of its name), "struct",
+    ; "enum" or "variant"
+    (field kind string)
+    (field module int)
+    ; who may use it: in a module's exports, the export's scope; in its
+    ; locals, the module itself
+    (field vis Vis)
+)))
+
+; The variants of one enum, so importing or exporting the enum carries them.
+(export (struct VariantGroup (
+    (field enum-internal string)
+    (field bindings (array Binding))
+)))
+
+(export (struct ModScope (
+    (field locals (array Binding))
+    (field exports (array Binding))
+    (field direct (array Binding))
+    ; per entry of the module's reexports: already resolved?
+    (field reexported (array bool))
+)))
+
+(export (struct Resolver (
+    (field f Fail)
+    (field loaded Loaded)
+    (field programs (array Program))
+    (field scopes (array ModScope))
+    (field groups (array VariantGroup))
+    ; modules taking part (a compile-time program uses a subset)
+    (field active (array bool))
+    ; internal-name prefix of @std/syntax.ovo, or "-" when it is not loaded
+    (field syntax-prefix string)
+    ; while rewriting a function: the local variables in scope, so a name
+    ; used as a value refers to a function only when no local hides it
+    (field locals (array string))
+)))
+
+(export (fn internal-name ((param prefix string) (param name string)) string (
+    (if (= prefix "") name (+ prefix "." name))
+)))
+
+; The name without its module prefix, as values display it.
+(export (fn short-name ((param name string)) string (
+    (let items (chars name))
+    (let index (- (len items) 1))
+    (while (>= index 0)
+        (return-if (= (at items index) ".") (drop-chars name (+ index 1)))
+        (dec! index)
+    )
+    name
+)))
+
+(export (fn qualified? ((param name string)) bool (
+    (>= (index-of-char name ".") 0)
+)))
+
+(fn find-binding-named ((param bindings (array Binding)) (param name string)) int (
+    (each-index index (len bindings)
+        (return-if (= (. (at bindings index) name) name) index)
+    )
+    -1
+))
+
+(export (fn find-binding-internal ((param bindings (array Binding)) (param internal string)) int (
+    (each-index index (len bindings)
+        (return-if (= (. (at bindings index) internal) internal) index)
+    )
+    -1
+)))
+
+(fn variant-group ((param r Resolver) (param enum-internal string)) (array Binding) (
+    (each group (. r groups)
+        (return-if (= (. group enum-internal) enum-internal) (. group bindings))
+    )
+    (array)
+))
+
+; Appends `binding` (and an enum's variants) to `bindings` under `name`,
+; unless already present. Returns false when `name` is taken by another
+; definition.
+(fn add-binding ((param r Resolver) (param bindings (array Binding)) (param binding Binding)) bool (
+    (let existing (find-binding-named bindings (. binding name)))
+    (return-if (>= existing 0)
+        (= (. (at bindings existing) internal) (. binding internal)))
+    (push bindings binding)
+    (when (= (. binding kind) "enum")
+        (let variants (variant-group r (. binding internal)))
+        (each variant variants
+            (when (< (find-binding-named bindings (. variant name)) 0)
+                (push bindings (with-vis variant (. binding vis))))
+        ))
+    true
+))
+
+(fn with-vis ((param binding Binding) (param vis Vis)) Binding (
+    (Binding (. binding name) (. binding internal) (. binding kind) (. binding module) vis)
+))
+
+(export (fn module-of ((param r Resolver) (param index int)) ModuleUnit (
+    (at (. (. r loaded) modules) index)
+)))
+
+(export (fn scope-of ((param r Resolver) (param index int)) ModScope (
+    (at (. r scopes) index)
+)))
+
+; --- 1: definitions -----------------------------------------------------------
+
+(export (fn collect-locals ((param r Resolver) (param module int)) Unit (
+    (let prefix (. (module-of r module) prefix))
+    (let own (module-vis (module-of r module)))
+    (let program (at (. r programs) module))
+    (let locals (. (scope-of r module) locals))
+    (each function (. program fns)
+        (let name (. function name))
+        (let kind (if (and (. function declared) (>= (builtin-arity name) 0)) "builtin" "fn"))
+        (push locals (Binding name (internal-name prefix name) kind module own))
+    )
+    (each-index index (len (. program structs))
+        (let name (. (at (. program structs) index) name))
+        (push locals (Binding name (internal-name prefix name) "struct" module own))
+    )
+    (each enumeration (. program enums)
+        (let enum-internal (internal-name prefix (. enumeration name)))
+        (push locals (Binding (. enumeration name) enum-internal "enum" module own))
+        (let variants (array Binding) (array))
+        (each-index variant-index (len (. enumeration variants))
+            (let name (. (at (. enumeration variants) variant-index) name))
+            (let variant (Binding name (internal-name prefix name) "variant" module own))
+            (push locals variant)
+            (push variants variant)
+        )
+        (push (. r groups) (VariantGroup enum-internal variants))
+    )
+)))
+
+; --- 2: own exports ------------------------------------------------------------
+
+(export (fn collect-own-exports ((param r Resolver) (param module int)) Unit (
+    (let unit-info (module-of r module))
+    (let scope (scope-of r module))
+    (each-index index (len (. unit-info exported))
+        (let found (find-binding-named (. scope locals) (at (. unit-info exported) index)))
+        (when (>= found 0)
+            (add-binding r (. scope exports)
+                (with-vis (at (. scope locals) found) (at (. unit-info exported-vis) index)))
+            unit)
+    )
+)))
+
+; --- 3: imports and re-exports -------------------------------------------------
+
+; The exports of module `target` that module `user` may see.
+(fn visible-exports ((param r Resolver) (param target int) (param user int)) (array Binding) (
+    (let exports (. (scope-of r target) exports))
+    (let unit-info (module-of r user))
+    (let result (array Binding) (array))
+    (each-index index (len exports)
+        (when (visible-in? (. (at exports index) vis) unit-info) (push result (at exports index)))
+    )
+    result
+))
+
+; Why `name` exported by `target` is not visible to `user`, or "" when it
+; is visible or not exported at all.
+(export (fn hidden-reason ((param r Resolver) (param target int) (param user int) (param name string)) string (
+    (let exports (. (scope-of r target) exports))
+    (let found (find-binding-named exports name))
+    (return-if (< found 0) "")
+    (let vis (. (at exports found) vis))
+    (return-if (visible-in? vis (module-of r user)) "")
+    (+ "'" name "' is exported by module '" (. (module-of r target) path) "' only "
+        (describe-vis vis))
+)))
+
+; Names `decl` in module `module` brings in unqualified, given the target's
+; current exports.
+(fn direct-bindings ((param r Resolver) (param module int) (param import-decl ImportDecl)) (array Binding) (
+    (let target (visible-exports r (. import-decl module) module))
+    (return-if (. import-decl star) target)
+    (let result (array Binding) (array))
+    (each-index index (len (. import-decl names))
+        (let found (find-binding-named target (at (. import-decl names) index)))
+        (when (>= found 0)
+            (add-binding r result (at target found))
+            unit)
+    )
+    result
+))
+
+(fn rebuild-direct ((param r Resolver) (param module int)) Unit (
+    (let scope (scope-of r module))
+    (set-field scope direct (array))
+    (let imports (. (module-of r module) imports))
+    (each-index index (len imports)
+        (let bindings (direct-bindings r module (at imports index)))
+        (each-index binding-index (len bindings)
+            (add-binding r (. scope direct) (at bindings binding-index))
+        )
+    )
+))
+
+(export (fn import-with-alias ((param r Resolver) (param module int) (param alias string)) int (
+    (let imports (. (module-of r module) imports))
+    (each-index index (len imports)
+        (return-if (= (. (at imports index) alias) alias) index)
+    )
+    -1
+)))
+
+; Binding for `name` as written in `module`, or index -1 in a Binding with
+; kind "" when there is none. Never reports errors.
+(export (fn lookup-name ((param r Resolver) (param module int) (param name string)) Binding (
+    (let none (Binding name name "" -1 (public-vis)))
+    (if (qualified? name)
+        (do
+            (let parts (split name "."))
+            (return-if (not (= (len parts) 2)) none)
+            (let decl-index (import-with-alias r module (at parts 0)))
+            (return-if (< decl-index 0) none)
+            (let import-decl (at (. (module-of r module) imports) decl-index))
+            (let exports (visible-exports r (. import-decl module) module))
+            (let found (find-binding-named exports (at parts 1)))
+            (if (< found 0) none (at exports found))
+        )
+        (do
+            (let scope (scope-of r module))
+            (let found (find-binding-named (. scope locals) name))
+            (return-if (>= found 0) (at (. scope locals) found))
+            (set found (find-binding-named (. scope direct) name))
+            (if (>= found 0) (at (. scope direct) found) none)
+        ))
+)))
+
+(export (fn resolve-reexports ((param r Resolver)) Unit (
+    (let modules (. (. r loaded) modules))
+    (let pending 0)
+    (let index 0)
+    (while (< index (len modules))
+        (let count (len (. (at modules index) reexports)))
+        (let flags (. (scope-of r index) reexported))
+        (each-index k count
+            ; modules outside the active set have nothing to resolve
+            (push flags (not (at (. r active) index)))
+        )
+        (set pending (+ pending count))
+        (inc! index)
+    )
+    (let progress true)
+    (while progress
+        (set progress false)
+        (set index 0)
+        (while (< index (len modules))
+            (rebuild-direct r index)
+            (let unit-info (at modules index))
+            (let scope (scope-of r index))
+            (each-index k (len (. unit-info reexports))
+                (unless (at (. scope reexported) k)
+                    (let written (at (. unit-info reexports) k))
+                    (let found (lookup-name r index written))
+                    (let vis (at (. unit-info reexport-vis) k))
+                    ; a name imported from elsewhere cannot be exported more
+                    ; widely than its own module exports it
+                    (return-if (and (not (= (. found kind) "")) (not (= (. found module) index))
+                        (not (vis-within? vis (. found vis))))
+                        (fail-at (. r f) (at (. unit-info reexport-spans) k)
+                            (+ "'" (short-name written) "' is visible only "
+                                (describe-vis (. found vis))
+                                " and cannot be re-exported more widely")))
+                    (unless (= (. found kind) "")
+                        (let exported
+                            (Binding (short-name written) (. found internal) (. found kind)
+                                (. found module) vis))
+                        (return-if (not (add-binding r (. scope exports) exported))
+                            (fail-at (. r f) (at (. unit-info reexport-spans) k)
+                                (+ "'" (short-name written)
+                                    "' is exported more than once")))
+                        (set-at (. scope reexported) k true)
+                        (set progress true)))
+            )
+            (inc! index)
+        )
+    )
+    (each-index index (len modules)
+        (let unit-info (at modules index))
+        (each-index k (len (. unit-info reexports))
+            (return-unless (at (. (scope-of r index) reexported) k)
+                (fail-at (. r f) (at (. unit-info reexport-spans) k)
+                    (+ "cannot re-export '" (at (. unit-info reexports) k)
+                        "': no such name is defined or imported here")))
+        )
+    )
+)))
+
+; --- 4: checking imports --------------------------------------------------------
+
+(export (fn check-imports ((param r Resolver) (param module int)) Unit (
+    (let unit-info (module-of r module))
+    (let scope (scope-of r module))
+    (rebuild-direct r module)
+    (let imports (. unit-info imports))
+    (each import-decl imports
+        (let target-path (. (module-of r (. import-decl module)) path))
+        (let exports (. (scope-of r (. import-decl module)) exports))
+        (each-index name-index (len (. import-decl names))
+            (let name (at (. import-decl names) name-index))
+            (let hidden (hidden-reason r (. import-decl module) module name))
+            (return-if (not (= hidden ""))
+                (fail-at (. r f) (at (. import-decl name-spans) name-index) hidden))
+            (return-if (< (find-binding-named exports name) 0)
+                (fail-at (. r f) (at (. import-decl name-spans) name-index)
+                    (+ "'" name "' is not exported by module '" target-path "'")))
+        )
+        (let bindings (direct-bindings r module import-decl))
+        (each binding bindings
+            (let local (find-binding-named (. scope locals) (. binding name)))
+            (return-if (and (>= local 0)
+                (not (= (. (at (. scope locals) local) internal) (. binding internal))))
+                (fail-at (. r f) (. import-decl span)
+                    (+ "'" (. binding name) "' imported from '" target-path
+                        "' conflicts with a definition in this module")))
+            (let other (find-binding-named (. scope direct) (. binding name)))
+            (return-if (and (>= other 0)
+                (not (= (. (at (. scope direct) other) internal) (. binding internal))))
+                (fail-at (. r f) (. import-decl span)
+                    (+ "'" (. binding name) "' is imported from more than one module")))
+        )
+    )
+)))

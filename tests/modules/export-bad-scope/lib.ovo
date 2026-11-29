@@ -1,0 +1,2 @@
+(export-in "../elsewhere"
+    (fn f () int (1)))

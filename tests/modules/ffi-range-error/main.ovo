@@ -1,0 +1,2 @@
+(decl c-abs ((param n c-int)) c-int (symbol "abs"))
+(fn main () Unit ((println "{}" (c-abs 3000000000))))

@@ -1,0 +1,2 @@
+(import "macros.ovo" m)
+(export (fn four () int ((m.twice 2))))

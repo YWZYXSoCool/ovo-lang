@@ -1,0 +1,255 @@
+; Surface AST, reserved names and the builtin table (mirrors src/ast.rs and src/surface.rs).
+
+(import "../syntax.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../util.ovo" _ *)
+
+; ---------------------------------------------------------------------------
+; Surface AST (mirrors src/ast.rs).
+; ---------------------------------------------------------------------------
+
+(export (enum TypeX (
+    (case TName string Span)
+    (case TArray TypeX Span)
+    ; (fn (params...) result): a function type (closures)
+    (case TFn (array TypeX) TypeX Span)
+)))
+
+(export (enum MaybeTypeX (
+    (case NoTypeX)
+    (case SomeTypeX TypeX)
+)))
+
+(export (enum Literal (
+    (case LUnit)
+    (case LInt int)
+    (case LFloat float)
+    (case LBool bool)
+    (case LStr string)
+)))
+
+(export (enum Pattern (
+    (case PVariant string)
+    (case PLiteral Literal)
+)))
+
+; `ty` is TyNever until the type checker records the expression's type.
+(export (struct Expr (
+    (field kind ExprKind)
+    (field span Span)
+    (field ty Ty)
+)))
+
+(export (struct MatchArm (
+    (field pattern Pattern)
+    (field bindings (array string))
+    (field body (array Expr))
+    (field span Span)
+)))
+
+(export (enum MaybeExpr (
+    (case NoExpr)
+    (case SomeExpr Expr)
+)))
+
+(export (enum MaybeBody (
+    (case NoBody)
+    (case SomeBody (array Expr))
+)))
+
+(export (enum ExprKind (
+    (case EUnit)
+    (case EInt int)
+    (case EFloat float)
+    (case EBool bool)
+    (case EStr string)
+    (case EVar string)
+    (case ELet string MaybeTypeX Expr)
+    (case ESet string Expr)
+    (case EIf Expr Expr Expr)
+    (case EWhile Expr (array Expr))
+    (case EDo (array Expr))
+    (case ECall string (array Expr))
+    (case EField Expr string)
+    (case ESetField Expr string Expr)
+    (case EArray (array Expr))
+    (case EAt Expr Expr)
+    (case ESetAt Expr Expr Expr)
+    (case EPush Expr Expr)
+    (case ELen Expr)
+    (case EToStr Expr)
+    ; newline, stderr, template, arguments
+    (case EPrint bool bool Expr (array Expr))
+    ; canonical operator symbol ("<>" is stored as "!=")
+    (case EBinary string (array Expr))
+    (case EAnd (array Expr))
+    (case EOr (array Expr))
+    (case ENot Expr)
+    (case EBuiltin string (array Expr))
+    (case EMatch Expr (array MatchArm) MaybeBody)
+    (case EReturn MaybeExpr)
+    ; (quasi template): rewritten into Syntax construction by modules.ovo
+    (case EQuasi Node)
+    ; (lambda (params...) result (body...)): a closure
+    (case ELambda Lambda)
+    ; ((expression) args...): calls the closure the expression gives
+    (case ECallValue Expr (array Expr))
+)))
+
+(export (struct Lambda (
+    (field params (array Param))
+    (field ret TypeX)
+    (field body (array Expr))
+    (field span Span)
+    ; filled in by the type checker: a number unique in the program, the
+    ; signature, and the outer variables the body uses (copied into the
+    ; closure when it is made)
+    (field id int)
+    (field param-tys (array Ty))
+    (field ret-ty Ty)
+    (field captures (array string))
+    (field capture-tys (array Ty))
+)))
+
+(export (struct Param (
+    (field name string)
+    (field ty TypeX)
+    (field span Span)
+)))
+
+; `declared` marks a (decl ...): a signature without a body, implemented by
+; a builtin of the same name or by an external (C) function at link time.
+(export (struct FnDef (
+    (field name string)
+    (field params (array Param))
+    (field ret TypeX)
+    (field body (array Expr))
+    (field span Span)
+    (field declared bool)
+    ; a (macro ...): runs at compile time on syntax, never compiled
+    (field is-macro bool)
+    ; a decl's C symbol from (symbol "name"), or "" for the default
+    (field symbol string)
+    ; a (callback ...): also callable from C, with C types in its signature
+    (field is-callback bool)
+)))
+
+(export (struct FieldDef (
+    (field name string)
+    (field ty TypeX)
+    (field span Span)
+)))
+
+(export (struct StructDef (
+    (field name string)
+    (field fields (array FieldDef))
+    (field span Span)
+    ; "" for a struct; "opaque" for (opaque Name), a C pointer type; "c" for
+    ; (c-struct Name ...), a struct with C layout (typeck/ffi.ovo)
+    (field kind string)
+)))
+
+(export (struct VariantDef (
+    (field name string)
+    (field payload (array TypeX))
+    (field span Span)
+)))
+
+(export (struct EnumDef (
+    (field name string)
+    (field variants (array VariantDef))
+    (field span Span)
+)))
+
+(export (struct Program (
+    (field fns (array FnDef))
+    (field structs (array StructDef))
+    (field enums (array EnumDef))
+)))
+
+(fn type-span ((param ty TypeX)) Span (
+    (match ty
+        (case TName (name span) span)
+        (case TArray (inner span) span)
+        (case TFn (params ret span) span)
+    )
+))
+
+(export (fn placeholder-expr ((param span Span)) Expr (
+    (Expr (EUnit) span (TyNever))
+)))
+
+(export (fn placeholder-type ((param span Span)) TypeX (
+    (TName "" span)
+)))
+
+; ---------------------------------------------------------------------------
+; Reserved names and builtin table (mirrors surface.rs and ast.rs).
+; ---------------------------------------------------------------------------
+
+(fn keyword? ((param name string)) bool (
+    (contains
+        (array
+            "fn" "struct" "enum" "match" "case" "else" "return" "let" "set"
+            "if" "while" "do" "and" "or" "not" "." "set-field" "array" "at"
+            "set-at" "push" "len" "str" "print" "println" "eprint" "eprintln"
+            "param" "field" "import" "export" "export-package" "export-super" "export-in" "include"
+            "opaque" "c-struct" "callback" "c-function" "lambda" "decl" "macro" "quasi" "unquote"
+            "unquote-splice" "_")
+        name)
+))
+
+; Canonical symbol of a binary operator, or "" when `head` is not one.
+(export (fn binary-op ((param head string)) string (
+    (match head
+        (case "<>" "!=")
+        (else
+            (if (contains (array "+" "-" "*" "/" "%" "=" "!=" "<" "<=" ">" ">=") head)
+                head
+                ""))
+    )
+)))
+
+; Fixed argument count of a builtin (minimum for variadic ones), or -1 when
+; `name` is not a builtin.
+(export (fn builtin-arity ((param name string)) int (
+    (match name
+        (case "replace" 3)
+        (case "insert" 3)
+        (case "slice" 3)
+        (case "min" 2)
+        (case "max" 2)
+        (case "contains" 2)
+        (case "starts-with" 2)
+        (case "ends-with" 2)
+        (case "split" 2)
+        (case "join" 2)
+        (case "remove" 2)
+        (case "write-file" 2)
+        (case "append-file" 2)
+        (case "run-process" 2)
+        (else
+            (if (contains
+                (array
+                    "abs" "sqrt" "upper" "lower" "trim" "parse-int"
+                    "parse-float" "to-int" "to-float" "read-file"
+                    "read-lines" "file-exists?" "remove-file" "chars"
+                    "whitespace?" "bytes" "ord" "chr" "exit" "null?" "c-function")
+                name)
+                1
+                -1))
+    )
+)))
+
+(export (fn builtin-variadic? ((param name string)) bool (
+    (or (= name "min") (= name "max"))
+)))
+
+(export (fn reserved-name? ((param name string)) bool (
+    (or
+        (keyword? name)
+        (not (= (binary-op name) ""))
+        (= name "<>")
+        (>= (builtin-arity name) 0)
+        (contains (array "true" "false" "unit") name))
+)))

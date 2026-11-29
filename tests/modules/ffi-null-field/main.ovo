@@ -1,0 +1,3 @@
+(c-struct Pair ((field a c-int) (field b c-int)))
+(decl no-pair () Pair)
+(fn main () Unit ((println "{}" (. (no-pair) a))))

@@ -55,6 +55,8 @@
 src/                         Rust 解释器：种子（stage0），永久保留，也是语义基准
 compilers/v3/ovos.ovo        v3：编译器是一个 ovos 包（名为 ovoc，当前版本）
 compilers/v3/src/main.ovo    根模块（main）；src/ 下其余文件是各模块
+                             较大的模块拆成目录：typeck.ovo 只导入 typeck/*.ovo 并再导出原接口
+                             （surface、eval、modules、sources 同理；llvm/ 下各文件直接互相导入）
 compilers/v3/runtime/        v3 的 C 运行时
 compilers/v3/std/            v3 的标准库（docs/stdlib.md）
 ovos/                        包管理器 ovos（也是一个 ovos 包，docs/ovos.md）
@@ -65,7 +67,7 @@ ovos/                        包管理器 ovos（也是一个 ovos 包，docs/ov
 | v0 | 单文件编译器，后加入 `include` | 种子 | 已废弃，只在 git 标签 `v0` 中 |
 | v1 | v0 用 `include` 拆成多文件；加入模块、`decl`、标准库 | ovoc-v0 | 已废弃，只在 git 标签 `v1` 中 |
 | v2 | v1 改用模块组织（每个文件一个模块，只导出被引用的定义）；加入宏与编译期解释器（`docs/macros.md`）、`expand`、`--pkg` | ovoc-v1 | 已废弃，只在 git 标签 `v2` 中 |
-| v3 | v2 整理为标准的 ovos 包（`ovos.ovo`，入口 `src/main.ovo`），用 `ovos build` 构建；编译器自身导入 `@std/`（字符串、路径）并使用自己的宏（`src/macros.ovo`） | ovoc-v2（经 ovos） | 当前版本，在 `compilers/v3/` |
+| v3 | v2 整理为标准的 ovos 包（`ovos.ovo`，入口 `src/main.ovo`），用 `ovos build` 构建；编译器自身导入 `@std/`（字符串、路径），并使用 `@std/macros.ovo` 的宏 | ovoc-v2（经 ovos） | 当前版本，在 `compilers/v3/` |
 
 - **一键构建**：`make` 从头构建：种子 → ovoc-v0 → ovoc-v1 → ovoc-v2（取自标签）→ 由 ovoc-v2 构建的第一阶段 ovos → 第一阶段 ovos 对 `compilers/v3` 执行 `ovos build` 得到 `build/bin/ovoc` → 再用新编译器 `ovos build` 出 `build/bin/ovos`（`ovos` 通过 `--pkg toolchain=…` 得到生成的 `@toolchain/` 包）。约 26 秒。
 - **自举链**：种子 → v0 → v1 → v2 → v3。种子不支持 `include`，v0 不支持模块，所以每一环都只能由前一环构建。自 v3 起编译器是 ovos 包，以 `ovos build` 构建（`tests/ovos.rs` 检查这样构建出的编译器与链上的逐字节相同）。
@@ -81,7 +83,8 @@ ovoc-v2 build compilers/v3/src/main.ovo -o ovoc-v3 --runtime compilers/v3/runtim
 ```
 
 - **新版本**：把当前版本的目录（一个 ovos 包）复制为 `compilers/vN/` 并在其中开发，改 `ovos.ovo` 的版本号和驱动中的默认路径；在 `tests/common/mod.rs` 的 `CHAIN` 中登记。旧版本不再需要时，给它打标签、删除目录，并在 `CHAIN` 中改为 `Home::Tag`。`tests/bootstrap.rs` 检查已废弃版本都有标签且已不在工作区。
-- **检查**：`tests/bootstrap.rs` 对链上每个版本（含已废弃的）检查：能被上一环构建；本机编译器为自身生成的 LLVM IR 与上一环生成的逐字节相同（不动点）；能独立构建并运行示例程序。编译产物差分、多文件程序、诊断对照与运行时测试只对工作区中的版本运行；诊断对照另外让种子解释执行标签 `v0` 中的单文件编译器。
+- **检查**：链上每个版本（含已废弃的）都必须能被上一环构建。`tests/bootstrap.rs` 对工作区中的版本另外检查：本机编译器为自身生成的 LLVM IR 与上一环生成的逐字节相同（不动点）；能独立构建并运行示例程序。已废弃的版本在活跃时已通过同样的检查，源码不再变化，所以不再重复。编译产物差分、多文件程序、诊断对照（与 Rust 前端逐字比对，变异模糊测试默认 100 轮）与运行时测试也只对工作区中的版本运行。
+- **测试缓存**：自举链构建出的各版本编译器缓存在 `target/tmp/chain-cache/`，由所有测试程序共享并跨运行保留。每一环以“上一环的键 + 自身源码（已废弃版本取标签中的目录树，工作区版本取文件内容）+ clang”的哈希为键，种子以 `ovo` 二进制的哈希为键；只有输入变化的环才重建。冷启动约 100 秒，有缓存时约 70 秒（双核）。
 - **期望输出的版本差异**：多文件测试中，`expected.<版本>.<扩展名>` 表示从该版本起行为有意改变，后续版本沿用它，直到再被覆盖（例如 `expected.v1.stderr`）。
 - **运行时与标准库随版本复制**：生成代码依赖运行时 ABI，每个版本自带运行时与标准库。Unicode 表由工具链生成，工具链升级导致 Unicode 版本变化时 `tests/runtime_unicode.rs` 会报错，用 `OVO_BLESS=1` 重新生成。
 

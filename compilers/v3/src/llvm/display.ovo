@@ -1,0 +1,99 @@
+; LLVM backend: equality and display.
+
+(import "base.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "expr.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless each-index))
+
+; --- equality ---------------------------------------------------------------------
+
+(export (fn equals ((param g Gen) (param ty Ty) (param left string) (param right string)) Val (
+    (let result (tmp g))
+    (match ty
+        (case TyInt () (ins g (+ result " = icmp eq i64 " left ", " right)))
+        (case TyFloat () (ins g (+ result " = fcmp oeq double " left ", " right)))
+        (case TyBool () (ins g (+ result " = icmp eq i1 " left ", " right)))
+        (case TyUnit () (ins g (+ result " = icmp eq i1 true, true")))
+        ; closures are equal when they are the same closure
+        (case TyFn (params ret) (ins g (+ result " = icmp eq ptr " left ", " right)))
+        (case TyString ()
+            (let same (tmp g))
+            (ins g (+ same " = call i32 @ovo_str_eq(ptr " left ", ptr " right ")"))
+            (ins g (+ result " = icmp ne i32 " same ", 0"))
+        )
+        (else
+            (request-eq g ty)
+            (ins g (+ result " = call i1 @\"eq." (mangle ty) "\"(ptr " left ", ptr " right ")"))
+        )
+    )
+    (Val result (TyBool))
+)))
+
+(fn request-eq ((param g Gen) (param ty Ty)) Unit (
+    (unless (contains (. g eq-done) (mangle ty))
+        (push (. g eq-done) (mangle ty))
+        (push (. g eq-queue) ty))
+))
+
+; --- display ----------------------------------------------------------------------
+
+(fn request-show ((param g Gen) (param ty Ty)) Unit (
+    (unless (contains (. g show-done) (mangle ty))
+        (push (. g show-done) (mangle ty))
+        (push (. g show-queue) ty))
+))
+
+; Display string of `value`; strings nested in composites are quoted.
+(export (fn show-value ((param g Gen) (param value Val) (param nested bool)) Val (
+    (let text (. value text))
+    (match (. value ty)
+        (case TyInt () (call-value g (TyString) "@ovo_show_int" (+ "i64 " text)))
+        (case TyFloat () (call-value g (TyString) "@ovo_show_float" (+ "double " text)))
+        (case TyBool ()
+            (let wide (tmp g))
+            (ins g (+ wide " = zext i1 " text " to i32"))
+            (call-value g (TyString) "@ovo_show_bool" (+ "i32 " wide))
+        )
+        (case TyUnit () (call-value g (TyString) "@ovo_show_unit" ""))
+        (case TyNever () (Val "poison" (TyString)))
+        (case TyFn (params ret) (Val (string-literal g "<fn>") (TyString)))
+        (case TyString ()
+            (if nested (call-value g (TyString) "@ovo_show_nested_str" (+ "ptr " text)) value)
+        )
+        (else
+            (request-show g (. value ty))
+            (call-value g (TyString) (+ "@\"show." (mangle (. value ty)) "\"") (+ "ptr " text))
+        )
+    )
+)))
+
+(export (fn gen-print (
+    (param g Gen)
+    (param expr Expr)
+    (param newline bool)
+    (param stderr bool)
+    (param template Expr)
+    (param args (array Expr))
+) Val (
+    (let template-value (gen-expr g template))
+    (let values (gen-exprs g args))
+    (let shown (array Val) (array))
+    (each-index index (len values)
+        (push shown (show-value g (at values index) false))
+    )
+    (let buffer (if (= (len shown) 0) "null" (tmp g)))
+    (when (> (len shown) 0)
+        (ins g (+ buffer " = alloca [" (str (len shown)) " x ptr]")))
+    (each-index index (len shown)
+        (let address (tmp g))
+        (ins g (+ address " = getelementptr ptr, ptr " buffer ", i64 " (str index)))
+        (store g (at shown index) (TyString) address)
+    )
+    (ins g (+ "call void @ovo_print(ptr " (. template-value text) ", i64 " (str (len shown))
+        ", ptr " buffer ", i32 " (if newline "1" "0") ", i32 " (if stderr "1" "0") ", "
+        (span-args (. expr span)) ")"))
+    (unit-val)
+)))

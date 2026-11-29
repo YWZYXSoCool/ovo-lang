@@ -1,0 +1,2 @@
+--link
+tests/modules/ffi-c-types/impl.c

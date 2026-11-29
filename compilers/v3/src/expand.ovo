@@ -16,6 +16,7 @@
 (import "sources.ovo" _ *)
 (import "modules.ovo" _ *)
 (import "eval.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if each-index each inc! dec!))
 
 (fn expansion-depth-limit () int (64))
 
@@ -27,6 +28,7 @@
 
 (struct Expander (
     (field loaded Loaded)
+    (field tables MacroTables)
     (field f Fail)
     (field machine Machine)
     (field syntax-prefix string)
@@ -36,86 +38,124 @@
     (at (. loaded modules) index)
 ))
 
-; Exported macros of a module.
-(fn exported-macros ((param unit-info ModuleUnit)) (array string) (
+; Macros module `provider` exports to module `user`.
+(fn exported-macros ((param loaded Loaded) (param provider int) (param user int)) (array string) (
+    (let unit-info (unit-of loaded provider))
     (let names (array string) (array))
-    (let index 0)
-    (while (< index (len (. unit-info nodes)))
-        (let node (at (. unit-info nodes) index))
-        (if (form-head? node "macro")
-            (do
-                (let name (atom-text (at (list-items node) 1)))
-                (if (contains (. unit-info exported) name) (push names name) unit)
-            )
-            unit)
-        (set index (+ index 1))
+    (each node (. unit-info nodes)
+        (when (form-head? node "macro")
+            (let name (atom-text (at (list-items node) 1)))
+            (let exported (index-of (. unit-info exported) name))
+            (when (and (>= exported 0)
+                (visible-in? (at (. unit-info exported-vis) exported) (unit-of loaded user)))
+                (push names name)))
     )
     names
 ))
 
 ; The macro `head` names in `module`, if any.
-(fn macro-for-head ((param loaded Loaded) (param module int) (param head string)) MacroRef (
-    (let none (MacroRef -1 head))
-    (if (= head "") (return none) unit)
-    (let imports (. (unit-of loaded module) imports))
-    (if (>= (index-of-char head ".") 0)
-        (do
-            (let parts (split head "."))
-            (if (not (= (len parts) 2)) (return none) unit)
-            (let index 0)
-            (while (< index (len imports))
-                (let decl-info (at imports index))
-                (if (= (. decl-info alias) (at parts 0))
-                    (return
-                        (if (contains (exported-macros (unit-of loaded (. decl-info module))) (at parts 1))
-                            (MacroRef (. decl-info module) (at parts 1))
-                            none))
-                    unit)
-                (set index (+ index 1))
-            )
-            none
-        )
-        (do
-            (let index 0)
-            (while (< index (len imports))
-                (let decl-info (at imports index))
-                (if (and (or (. decl-info star) (contains (. decl-info names) head))
-                        (contains (exported-macros (unit-of loaded (. decl-info module))) head))
-                    (return (MacroRef (. decl-info module) head))
-                    unit)
-                (set index (+ index 1))
-            )
-            none
-        ))
+; --- macro tables -------------------------------------------------------------
+;
+; Per module, the macros its imports make callable: each head as written
+; (`alias.name`, or a name imported directly) with the defining module.
+; Built on first use and kept for the whole compilation: what a module
+; exports is fixed once loading is done (expansions cannot produce macro
+; definitions), so lists need no rescanning of the importer's providers.
+
+(struct MacroTables (
+    (field built (array bool))
+    (field heads (array (array string)))
+    (field refs (array (array MacroRef)))
+    ; per module: its macro providers (macro-providers), and the import
+    ; closure (import-closure), once computed
+    (field providers-built (array bool))
+    (field providers (array (array int)))
+    (field closures-built (array bool))
+    (field closures (array (array bool)))
 ))
 
-(fn macro-call ((param loaded Loaded) (param module int) (param node Node)) MacroRef (
+(fn new-macro-tables ((param loaded Loaded)) MacroTables (
+    (let tables (MacroTables (array) (array) (array) (array) (array) (array) (array)))
+    (each-index index (len (. loaded modules))
+        (push (. tables built) false)
+        (push (. tables providers-built) false)
+        (let providers (array int) (array))
+        (push (. tables providers) providers)
+        (push (. tables closures-built) false)
+        (let closure (array bool) (array))
+        (push (. tables closures) closure)
+        (let heads (array string) (array))
+        (push (. tables heads) heads)
+        (let refs (array MacroRef) (array))
+        (push (. tables refs) refs)
+    )
+    tables
+))
+
+; The table of `module`: qualified heads for an import with an alias, plain
+; names for imported names and *, the first import providing a name winning.
+(fn build-macro-table ((param tables MacroTables) (param loaded Loaded) (param module int)) Unit (
+    (let heads (array string) (array))
+    (let refs (array MacroRef) (array))
+    (each decl-info (. (unit-of loaded module) imports)
+        (each name (exported-macros loaded (. decl-info module) module)
+            (unless (= (. decl-info alias) "")
+                (push heads (+ (. decl-info alias) "." name))
+                (push refs (MacroRef (. decl-info module) name)))
+            (when (and (or (. decl-info star) (contains (. decl-info names) name))
+                (not (contains heads name)))
+                (push heads name)
+                (push refs (MacroRef (. decl-info module) name)))))
+    (set-at (. tables heads) module heads)
+    (set-at (. tables refs) module refs)
+    (set-at (. tables built) module true)
+))
+
+(fn cached-providers ((param tables MacroTables) (param loaded Loaded) (param module int)) (array int) (
+    (unless (at (. tables providers-built) module)
+        (set-at (. tables providers) module (macro-providers loaded module))
+        (set-at (. tables providers-built) module true))
+    (at (. tables providers) module)
+))
+
+(fn cached-closure ((param tables MacroTables) (param loaded Loaded) (param module int)) (array bool) (
+    (unless (at (. tables closures-built) module)
+        (set-at (. tables closures) module (import-closure loaded module))
+        (set-at (. tables closures-built) module true))
+    (at (. tables closures) module)
+))
+
+; The macro `head` names in `module`, if any.
+(fn macro-for-head ((param tables MacroTables) (param loaded Loaded) (param module int) (param head string)) MacroRef (
+    (return-if (= head "") (MacroRef -1 head))
+    (unless (at (. tables built) module) (build-macro-table tables loaded module))
+    (let found (index-of (at (. tables heads) module) head))
+    (if (< found 0) (MacroRef -1 head) (at (at (. tables refs) module) found))
+))
+
+(fn macro-call ((param tables MacroTables) (param loaded Loaded) (param module int) (param node Node)) MacroRef (
     (let items (list-items node))
-    (if (= (len items) 0) (return (MacroRef -1 "")) unit)
-    (macro-for-head loaded module (atom-text (at items 0)))
+    (return-if (= (len items) 0) (MacroRef -1 ""))
+    (macro-for-head tables loaded module (atom-text (at items 0)))
 ))
 
 ; Span of the first macro call in `node`, or a span with line -1.
-(fn first-macro-use ((param loaded Loaded) (param module int) (param node Node)) Span (
-    (if (not (list-node? node)) (return (Span -1 0)) unit)
-    (if (>= (. (macro-call loaded module node) module) 0) (return (. node span)) unit)
+(fn first-macro-use ((param tables MacroTables) (param loaded Loaded) (param module int) (param node Node)) Span (
+    (return-if (not (list-node? node)) (Span -1 0))
+    (return-if (>= (. (macro-call tables loaded module node) module) 0) (. node span))
     (let items (list-items node))
-    (let index 0)
-    (while (< index (len items))
-        (let found (first-macro-use loaded module (at items index)))
-        (if (>= (. found line) 0) (return found) unit)
-        (set index (+ index 1))
+    (each-index index (len items)
+        (let found (first-macro-use tables loaded module (at items index)))
+        (return-if (>= (. found line) 0) found)
     )
     (Span -1 0)
 ))
 
-(fn module-uses-macros ((param loaded Loaded) (param module int)) Span (
+(fn module-uses-macros ((param tables MacroTables) (param loaded Loaded) (param module int)) Span (
     (let nodes (. (unit-of loaded module) nodes))
-    (let index 0)
-    (while (< index (len nodes))
-        (let found (first-macro-use loaded module (at nodes index)))
-        (if (>= (. found line) 0) (return found) unit)
-        (set index (+ index 1))
+    (each-index index (len nodes)
+        (let found (first-macro-use tables loaded module (at nodes index)))
+        (return-if (>= (. found line) 0) found)
     )
     (Span -1 0)
 ))
@@ -123,25 +163,18 @@
 ; `module` and everything it imports, transitively.
 (fn import-closure ((param loaded Loaded) (param module int)) (array bool) (
     (let marks (array bool) (array))
-    (let index 0)
-    (while (< index (len (. loaded modules)))
+    (each-index index (len (. loaded modules))
         (push marks false)
-        (set index (+ index 1))
     )
     (let pending (array int) (array module))
     (while (> (len pending) 0)
         (let next (at pending (- (len pending) 1)))
         (remove pending (- (len pending) 1))
-        (if (at marks next)
-            unit
-            (do
-                (set-at marks next true)
-                (let imports (. (unit-of loaded next) imports))
-                (let k 0)
-                (while (< k (len imports))
-                    (push pending (. (at imports k) module))
-                    (set k (+ k 1))
-                )
+        (unless (at marks next)
+            (set-at marks next true)
+            (let imports (. (unit-of loaded next) imports))
+            (each-index k (len imports)
+                (push pending (. (at imports k) module))
             ))
     )
     marks
@@ -151,13 +184,10 @@
 (fn macro-providers ((param loaded Loaded) (param module int)) (array int) (
     (let providers (array int) (array))
     (let imports (. (unit-of loaded module) imports))
-    (let index 0)
-    (while (< index (len imports))
+    (each-index index (len imports)
         (let target (. (at imports index) module))
-        (if (and (> (len (exported-macros (unit-of loaded target))) 0) (not (contains providers target)))
-            (push providers target)
-            unit)
-        (set index (+ index 1))
+        (when (and (> (len (exported-macros loaded target module)) 0) (not (contains providers target)))
+            (push providers target))
     )
     providers
 ))
@@ -174,10 +204,8 @@
         (case NodeStr (text) (VEnum (+ prefix ".Str") (array (VStr text) loc)))
         (case NodeList (items)
             (let values (array Value) (array))
-            (let index 0)
-            (while (< index (len items))
+            (each-index index (len items)
                 (push values (node-value x (at items index)))
-                (set index (+ index 1))
             )
             (VEnum (+ prefix ".List") (array (alloc-struct m "" values) loc))
         )
@@ -197,10 +225,8 @@
                 (else
                     (let elements (heap-items m (at payload 0)))
                     (let nodes (array Node) (array))
-                    (let index 0)
-                    (while (< index (len elements))
+                    (each-index index (len elements)
                         (push nodes (value-node x (at elements index) call))
-                        (set index (+ index 1))
                     )
                     (Node (NodeList nodes) span)
                 )
@@ -219,10 +245,8 @@
 
 (fn find-macro-definition ((param m Machine) (param internal string)) FnDef (
     (let fns (. (. m program) fns))
-    (let index 0)
-    (while (< index (len fns))
-        (if (= (. (at fns index) name) internal) (return (at fns index)) unit)
-        (set index (+ index 1))
+    (each-index index (len fns)
+        (return-if (= (. (at fns index) name) internal) (at fns index))
     )
     (at fns 0)
 ))
@@ -246,66 +270,50 @@
     (let args (slice (list-items node) 1 (len (list-items node))))
     (let fixed (len (. definition params)))
     (let rest (rest-parameter? definition))
-    (if rest (set fixed (- fixed 1)) unit)
-    (if (if rest (< (len args) fixed) (not (= (len args) fixed)))
-        (do
-            (fail-at (. x f) span
-                (+ "macro '" (. called name) "' expects " (if rest "at least " "") (str fixed)
-                    " argument(s), found " (str (len args))))
-            (return node)
-        )
-        unit)
+    (when rest (dec! fixed))
+    (when (if rest (< (len args) fixed) (not (= (len args) fixed)))
+        (fail-at (. x f) span
+            (+ "macro '" (. called name) "' expects " (if rest "at least " "") (str fixed)
+                " argument(s), found " (str (len args))))
+        (return node))
     (let values (array Value) (array))
     (let index 0)
     (while (< index fixed)
         (push values (node-value x (at args index)))
-        (set index (+ index 1))
+        (inc! index)
     )
-    (if rest
-        (do
-            (let extra (array Value) (array))
-            (while (< index (len args))
-                (push extra (node-value x (at args index)))
-                (set index (+ index 1))
-            )
-            (push values (alloc-struct m "" extra))
+    (when rest
+        (let extra (array Value) (array))
+        (while (< index (len args))
+            (push extra (node-value x (at args index)))
+            (inc! index)
         )
-        unit)
+        (push values (alloc-struct m "" extra)))
     (let result (call-function m internal values span))
-    (if (. m failed)
-        (do
-            (fail-at (. x f) span
-                (+ "error in macro '" (. called name) "': " (. m message) " (at "
-                    (location-text x (. m span)) ")"))
-            (return node)
-        )
-        unit)
+    (when (. m failed)
+        (fail-at (. x f) span
+            (+ "error in macro '" (. called name) "': " (. m message) " (at "
+                (location-text x (. m span)) ")"))
+        (return node))
     (value-node x result span)
 ))
 
 (fn expand-node ((param x Expander) (param module int) (param node Node) (param depth int)) Node (
-    (if (. (. x f) failed) (return node) unit)
-    (if (not (list-node? node)) (return node) unit)
-    (let called (macro-call (. x loaded) module node))
-    (if (>= (. called module) 0)
-        (do
-            (if (>= depth (expansion-depth-limit))
-                (return
-                    (do
-                        (fail-at (. x f) (. node span)
-                            (+ "macro expansion is nested too deeply (does '" (. called name)
-                                "' expand to itself?)"))
-                        node))
-                unit)
-            (return (expand-node x module (run-macro x called node) (+ depth 1)))
-        )
-        unit)
+    (return-if (. (. x f) failed) node)
+    (return-if (not (list-node? node)) node)
+    (let called (macro-call (. x tables) (. x loaded) module node))
+    (when (>= (. called module) 0)
+        (return-if (>= depth (expansion-depth-limit))
+            (do
+                (fail-at (. x f) (. node span)
+                    (+ "macro expansion is nested too deeply (does '" (. called name)
+                        "' expand to itself?)"))
+                node))
+        (return (expand-node x module (run-macro x called node) (+ depth 1))))
     (let items (list-items node))
     (let expanded (array Node) (array))
-    (let index 0)
-    (while (< index (len items))
+    (each-index index (len items)
         (push expanded (expand-node x module (at items index) depth))
-        (set index (+ index 1))
     )
     (Node (NodeList expanded) (. node span))
 ))
@@ -313,55 +321,45 @@
 ; Expands a top-level form into `out`. A macro's result may be several
 ; forms wrapped in (do ...), or an (export ...) of definitions.
 (fn expand-top ((param x Expander) (param module int) (param node Node) (param out (array Node)) (param depth int)) Unit (
-    (if (. (. x f) failed) (return) unit)
-    (let called (macro-call (. x loaded) module node))
-    (if (< (. called module) 0)
-        (return (push out (expand-node x module node 0)))
-        unit)
-    (if (>= depth (expansion-depth-limit))
-        (return
-            (fail-at (. x f) (. node span)
-                (+ "macro expansion is nested too deeply (does '" (. called name) "' expand to itself?)")))
-        unit)
+    (return-if (. (. x f) failed))
+    (let called (macro-call (. x tables) (. x loaded) module node))
+    (return-if (< (. called module) 0)
+        (push out (expand-node x module node 0)))
+    (return-if (>= depth (expansion-depth-limit))
+        (fail-at (. x f) (. node span)
+            (+ "macro expansion is nested too deeply (does '" (. called name) "' expand to itself?)")))
     (let result (run-macro x called node))
-    (if (. (. x f) failed) (return) unit)
-    (if (form-head? result "do")
-        (do
-            (let forms (list-items result))
-            (let index 1)
-            (while (< index (len forms))
-                (expand-top x module (at forms index) out (+ depth 1))
-                (set index (+ index 1))
-            )
-            (return)
+    (return-if (. (. x f) failed))
+    (when (form-head? result "do")
+        (let forms (list-items result))
+        (let index 1)
+        (while (< index (len forms))
+            (expand-top x module (at forms index) out (+ depth 1))
+            (inc! index)
         )
-        unit)
+        (return))
     (let banned (array "import" "include" "macro"))
     (let index 0)
     (while (< index (len banned))
-        (if (form-head? result (at banned index))
-            (return
-                (fail-at (. x f) (. node span)
-                    (+ "macro '" (. called name) "' expanded to a (" (at banned index)
-                        " ...) form, which expansions cannot produce")))
-            unit)
-        (set index (+ index 1))
+        (return-if (form-head? result (at banned index))
+            (fail-at (. x f) (. node span)
+                (+ "macro '" (. called name) "' expanded to a (" (at banned index)
+                    " ...) form, which expansions cannot produce")))
+        (inc! index)
     )
-    (if (form-head? result "export")
-        (do
-            (let unit-info (unit-of (. x loaded) module))
-            (let items (list-items result))
-            (set index 1)
-            (while (< index (len items))
-                (let item (expand-node x module (at items index) (+ depth 1)))
-                (push out item)
-                (let parts (list-items item))
-                (if (> (len parts) 1) (push (. unit-info exported) (atom-text (at parts 1))) unit)
-                (set index (+ index 1))
-            )
-            (return)
+    (when (export-form? result)
+        (let unit-info (unit-of (. x loaded) module))
+        (let items (list-items result))
+        (let vis (export-vis (. x loaded) module result))
+        (return-if (. (. x f) failed))
+        (set index (export-items-start result))
+        (while (< index (len items))
+            (let item (expand-node x module (at items index) (+ depth 1)))
+            (push out item)
+            (note-export unit-info item vis)
+            (inc! index)
         )
-        unit)
+        (return))
     (expand-top x module result out (+ depth 1))
 ))
 
@@ -375,49 +373,73 @@
 ; Builds and checks the compile-time program of the `active` modules.
 (fn compile-time-program ((param loaded Loaded) (param f Fail) (param active (array bool))) Machine (
     (let programs (array Program) (array))
-    (let index 0)
-    (while (< index (len (. loaded modules)))
+    (each-index index (len (. loaded modules))
         (push programs
             (if (at active index)
                 (build-program f (. (unit-of loaded index) nodes))
                 (Program (array) (array) (array))))
-        (if (. f failed) (return (new-machine (Program (array) (array) (array)) (empty-checker f))) unit)
-        (set index (+ index 1))
+        (return-if (. f failed) (new-machine (Program (array) (array) (array)) (empty-checker f)))
     )
     (let program (resolve-modules f loaded programs active))
-    (if (. f failed) (return (new-machine program (empty-checker f))) unit)
+    (return-if (. f failed) (new-machine program (empty-checker f)))
     (let cx (check-program-with f program (syntax-enum-name loaded) false))
     (new-machine program cx)
 ))
 
-(fn expand-module ((param loaded Loaded) (param f Fail) (param module int)) Unit (
+; Compile-time programs already built in this compilation, by the set of
+; modules they consist of: modules using the same macro providers (usually
+; just @std/macros.ovo) share one, built and type checked once.
+(struct MachineCache (
+    ; the active set as "1"/"0" per module
+    (field keys (array string))
+    (field machines (array Machine))
+))
+
+(fn active-key ((param active (array bool))) string (
+    (let marks (array string) (array))
+    (each flag active (push marks (if flag "1" "0")))
+    (join marks "")
+))
+
+; The compile-time program of `active`, from `cache` when it was built
+; before (with its run state reset), else built and remembered.
+(fn cached-machine ((param cache MachineCache) (param loaded Loaded) (param f Fail) (param active (array bool))) Machine (
+    (let key (active-key active))
+    (let found (index-of (. cache keys) key))
+    (when (>= found 0)
+        (let machine (at (. cache machines) found))
+        (reset-machine machine)
+        (return machine))
+    (let machine (compile-time-program loaded f active))
+    (unless (. f failed)
+        (push (. cache keys) key)
+        (push (. cache machines) machine))
+    machine
+))
+
+(fn expand-module ((param loaded Loaded) (param f Fail) (param cache MachineCache) (param tables MacroTables) (param module int)) Unit (
     (let active (array bool) (array))
     (let index 0)
-    (while (< index (len (. loaded modules)))
+    (each-index index (len (. loaded modules))
         (push active false)
-        (set index (+ index 1))
     )
-    (let providers (macro-providers loaded module))
-    (set index 0)
-    (while (< index (len providers))
-        (let closure (import-closure loaded (at providers index)))
-        (let k 0)
-        (while (< k (len closure))
-            (if (at closure k) (set-at active k true) unit)
-            (set k (+ k 1))
+    (let providers (cached-providers tables loaded module))
+    (each-index index (len providers)
+        (let closure (cached-closure tables loaded (at providers index)))
+        (each-index k (len closure)
+            (when (at closure k) (set-at active k true))
         )
-        (set index (+ index 1))
     )
-    (let machine (compile-time-program loaded f active))
-    (if (. f failed) (return) unit)
+    (let machine (cached-machine cache loaded f active))
+    (return-if (. f failed))
     (let syntax (syntax-module loaded))
-    (let x (Expander loaded f machine (. (unit-of loaded syntax) prefix)))
+    (let x (Expander loaded tables f machine (. (unit-of loaded syntax) prefix)))
     (let unit-info (unit-of loaded module))
     (let out (array Node) (array))
     (set index 0)
     (while (and (< index (len (. unit-info nodes))) (not (. f failed)))
         (expand-top x module (at (. unit-info nodes) index) out 0)
-        (set index (+ index 1))
+        (inc! index)
     )
     (set-field unit-info nodes out)
 ))
@@ -427,16 +449,13 @@
     (let count (len (. loaded modules)))
     (let pending (array int) (array))
     (let uses (array Span) (array))
-    (let index 0)
-    (while (< index count)
-        (let use (module-uses-macros loaded index))
-        (if (>= (. use line) 0)
-            (do
-                (push pending index)
-                (push uses use)
-            )
-            unit)
-        (set index (+ index 1))
+    (let cache (MachineCache (array) (array)))
+    (let tables (new-macro-tables loaded))
+    (each-index index count
+        (let use (module-uses-macros tables loaded index))
+        (when (>= (. use line) 0)
+            (push pending index)
+            (push uses use))
     )
     (while (and (> (len pending) 0) (not (. f failed)))
         ; a module is ready when no pending module is in a provider's closure
@@ -445,28 +464,22 @@
         (while (and (< k (len pending)) (< chosen 0))
             (let candidate (at pending k))
             (let ready true)
-            (let providers (macro-providers loaded candidate))
-            (let p 0)
-            (while (< p (len providers))
-                (let closure (import-closure loaded (at providers p)))
-                (let q 0)
-                (while (< q (len pending))
-                    (if (at closure (at pending q)) (set ready false) unit)
-                    (set q (+ q 1))
+            (let providers (cached-providers tables loaded candidate))
+            (each-index p (len providers)
+                (let closure (cached-closure tables loaded (at providers p)))
+                (each-index q (len pending)
+                    (when (at closure (at pending q)) (set ready false))
                 )
-                (set p (+ p 1))
             )
-            (if ready (set chosen k) unit)
-            (set k (+ k 1))
+            (when ready (set chosen k))
+            (inc! k)
         )
-        (if (< chosen 0)
-            (return
-                (fail-at f (at uses 0)
-                    (+ "macros used here come from a module that (indirectly) imports '"
-                        (. (unit-of loaded (at pending 0)) path)
-                        "' itself, or from modules waiting on each other's macros")))
-            unit)
-        (expand-module loaded f (at pending chosen))
+        (return-if (< chosen 0)
+            (fail-at f (at uses 0)
+                (+ "macros used here come from a module that (indirectly) imports '"
+                    (. (unit-of loaded (at pending 0)) path)
+                    "' itself, or from modules waiting on each other's macros")))
+        (expand-module loaded f cache tables (at pending chosen))
         (remove pending chosen)
         (remove uses chosen)
     )

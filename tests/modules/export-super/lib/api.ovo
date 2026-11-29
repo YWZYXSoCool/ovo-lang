@@ -1,0 +1,4 @@
+(import "inner/deep.ovo" _ *)
+(import "inner/mid.ovo" mid)
+(export
+    (fn quad ((param n int)) int ((twice (mid.sum n)))))

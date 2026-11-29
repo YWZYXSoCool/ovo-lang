@@ -1,0 +1,2 @@
+(decl strlen ((param s c-string)) c-size)
+(fn main () Unit ((let f strlen)))

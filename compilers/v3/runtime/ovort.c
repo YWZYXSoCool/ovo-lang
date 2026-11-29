@@ -995,3 +995,46 @@ int64_t ovo_run_process(const OvoStr *program, const OvoArray *args, int64_t lin
     }
     return -1;
 }
+
+/* --- C types of external functions (src/typeck/ffi.ovo) ------------------- */
+
+int64_t ovo_ffi_int(int64_t value, int64_t min, int64_t max, const OvoStr *type, int64_t line,
+                    int64_t col) {
+    if (value < min || value > max) {
+        failf(line, col, "%" PRId64 " is out of range for C type %s (%" PRId64 "..%" PRId64 ")",
+              value, type->data, min, max);
+    }
+    return value;
+}
+
+int64_t ovo_ffi_uint64(int64_t value, const OvoStr *type, int64_t line, int64_t col) {
+    if (value < 0) {
+        failf(line, col, "C function returned %" PRIu64 " (%s), which does not fit in int",
+              (uint64_t)value, type->data);
+    }
+    return value;
+}
+
+const char *ovo_ffi_cstr(const OvoStr *s, int64_t line, int64_t col) {
+    if (memchr(s->data, '\0', (size_t)s->bytes) != NULL) {
+        fail("string passed to C contains a NUL character", line, col);
+    }
+    return s->data;
+}
+
+OvoStr *ovo_ffi_from_cstr(const char *p, int64_t line, int64_t col) {
+    if (p == NULL) {
+        fail("C function returned a null string", line, col);
+    }
+    size_t len = strlen(p);
+    if (!valid_utf8((const unsigned char *)p, len)) {
+        fail("C function returned a string that is not valid UTF-8", line, col);
+    }
+    return ovo_str_new(p, (int64_t)len);
+}
+
+void ovo_ffi_nonnull(const void *p, const OvoStr *type, int64_t line, int64_t col) {
+    if (p == NULL) {
+        failf(line, col, "null pointer: cannot access a field of C struct %s", type->data);
+    }
+}

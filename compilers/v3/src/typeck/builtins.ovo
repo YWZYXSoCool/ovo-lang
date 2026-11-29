@@ -1,0 +1,260 @@
+; Type checking: builtins and operators.
+
+(import "../modules.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "types.ovo" _ *)
+(import "ffi.ovo" _ (pointer-c-type))
+(import "expr.ovo" _ *)
+(import "@std/macros.ovo" _ (when unless return-if return-unless each inc!))
+
+; --- builtins -------------------------------------------------------------
+
+(fn check-arg ((param cx Checker) (param args (array Expr)) (param index int) (param ty Ty)) Unit (
+    (unless (bad? cx)
+        (check-expr cx (at args index) (WantTy ty))
+        unit)
+))
+
+(export (fn check-builtin ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let string-ty (TyString))
+    (let int-ty (TyInt))
+    (match name
+        (case "abs"
+            (let ty (check-expr cx (at args 0) (WantAny)))
+            (return-if (bad? cx) (TyNever))
+            (if (numeric-ty? ty)
+                ty
+                (type-error cx span (+ name " expects int or float, found " (show-ty ty))))
+        )
+        (case "min" (check-min-max cx name args span))
+        (case "max" (check-min-max cx name args span))
+        (case "sqrt"
+            (let ty (check-expr cx (at args 0) (WantAny)))
+            (return-if (bad? cx) (TyNever))
+            (if (numeric-ty? ty)
+                (TyFloat)
+                (type-error cx span (+ name " expects int or float, found " (show-ty ty))))
+        )
+        (case "upper" (check-arg cx args 0 string-ty) string-ty)
+        (case "lower" (check-arg cx args 0 string-ty) string-ty)
+        (case "trim" (check-arg cx args 0 string-ty) string-ty)
+        (case "chars" (check-arg cx args 0 string-ty) (TyArray string-ty))
+        (case "whitespace?" (check-arg cx args 0 string-ty) (TyBool))
+        (case "contains"
+            (let container (check-expr cx (at args 0) (WantAny)))
+            (return-if (bad? cx) (TyNever))
+            (match container
+                (case TyString () (check-arg cx args 1 string-ty))
+                (case TyArray (inner) (check-arg cx args 1 inner))
+                (else
+                    (return
+                        (type-error cx span
+                            (+ name " expects a string or array container, found "
+                                (show-ty container)))))
+            )
+            (TyBool)
+        )
+        (case "starts-with" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyBool))
+        (case "ends-with" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyBool))
+        (case "split"
+            (check-arg cx args 0 string-ty)
+            (check-arg cx args 1 string-ty)
+            (TyArray string-ty)
+        )
+        (case "join"
+            (let target-ty (check-expr cx (at args 0) (WantAny)))
+            (return-if (bad? cx) (TyNever))
+            (match target-ty
+                (case TyArray (inner)
+                    (return-unless (= inner string-ty)
+                        (type-error cx span
+                            (+ name " expects an array of strings, found (array "
+                                (show-ty inner) ")")))
+                )
+                (else
+                    (return
+                        (type-error cx span
+                            (+ name " expects an array of strings, found " (show-ty target-ty)))))
+            )
+            (check-arg cx args 1 string-ty)
+            string-ty
+        )
+        (case "replace"
+            (check-arg cx args 0 string-ty)
+            (check-arg cx args 1 string-ty)
+            (check-arg cx args 2 string-ty)
+            string-ty
+        )
+        (case "insert"
+            (let target-ty (check-array-arg cx name args span))
+            (check-arg cx args 1 int-ty)
+            (check-arg cx args 2 (element-type target-ty))
+            (TyUnit)
+        )
+        (case "remove"
+            (check-array-arg cx name args span)
+            (check-arg cx args 1 int-ty)
+            (TyUnit)
+        )
+        (case "slice"
+            (let target-ty (check-array-arg cx name args span))
+            (check-arg cx args 1 int-ty)
+            (check-arg cx args 2 int-ty)
+            target-ty
+        )
+        (case "parse-int" (check-arg cx args 0 string-ty) int-ty)
+        (case "parse-float" (check-arg cx args 0 string-ty) (TyFloat))
+        (case "to-int" (check-arg cx args 0 (TyFloat)) int-ty)
+        (case "to-float" (check-arg cx args 0 int-ty) (TyFloat))
+        (case "read-file" (check-arg cx args 0 string-ty) string-ty)
+        (case "write-file" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyUnit))
+        (case "append-file" (check-arg cx args 0 string-ty) (check-arg cx args 1 string-ty) (TyUnit))
+        (case "read-lines" (check-arg cx args 0 string-ty) (TyArray string-ty))
+        (case "file-exists?" (check-arg cx args 0 string-ty) (TyBool))
+        (case "remove-file" (check-arg cx args 0 string-ty) (TyUnit))
+        (case "bytes" (check-arg cx args 0 string-ty) (TyArray int-ty))
+        (case "ord" (check-arg cx args 0 string-ty) int-ty)
+        (case "chr" (check-arg cx args 0 int-ty) string-ty)
+        (case "exit" (check-arg cx args 0 int-ty) (TyNever))
+        (case "null?"
+            ; a C pointer: an opaque type, a C struct or a C function
+            (let ty (check-expr cx (at args 0) (WantAny)))
+            (return-if (bad? cx) (TyNever))
+            (if (= (pointer-c-type cx ty) "")
+                (type-error cx span
+                    (+ "null? expects an opaque type, a C struct or c-function, found " (show-ty ty)))
+                (TyBool))
+        )
+        (case "c-function"
+            (let target
+                (match (. (at args 0) kind)
+                    (case EStr (text) text)
+                    (else "")
+                ))
+            (let fn-index (find-fn cx target))
+            (return-if (or (< fn-index 0) (= (. (at (. cx fns) fn-index) callback-symbol) ""))
+                (type-error cx span
+                    (+ "c-function expects the name of a callback, found '" (short-name target) "'")))
+            (set-field (at args 0) ty (TyString))
+            (TyStruct "c-function")
+        )
+        (case "run-process"
+            (check-arg cx args 0 string-ty)
+            (check-arg cx args 1 (TyArray string-ty))
+            int-ty
+        )
+        (else (type-error cx span (+ "unknown builtin '" name "'")))
+    )
+)))
+
+; Checks that the first argument is an array and returns its type.
+(fn check-array-arg ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let target-ty (check-expr cx (at args 0) (WantAny)))
+    (return-if (bad? cx) (TyNever))
+    (if (array-ty? target-ty)
+        target-ty
+        (type-error cx span (+ name " expects an array, found " (show-ty target-ty))))
+))
+
+(fn check-min-max ((param cx Checker) (param name string) (param args (array Expr)) (param span Span)) Ty (
+    (let first (check-expr cx (at args 0) (WantAny)))
+    (return-if (bad? cx) (TyNever))
+    (return-if (not (numeric-ty? first))
+        (type-error cx span
+            (+ name " expects int or float operands, found " (show-ty first))))
+    (let index 1)
+    (while (< index (len args))
+        (check-arg cx args index first)
+        (inc! index)
+    )
+    first
+))
+
+; --- operators ------------------------------------------------------------
+
+; `+` and `*`: every non-diverging operand must share one supported type.
+(fn check-fold-op ((param cx Checker) (param op string) (param operands (array Expr)) (param span Span)) Ty (
+    (return-if (< (len operands) 2)
+        (type-error cx span (+ "operator '" op "' expects at least 2 operands")))
+    (let known false)
+    (let first (TyNever))
+    (each operand operands
+        (let ty (check-expr cx operand (WantAny)))
+        (return-if (bad? cx) (TyNever))
+        (unless (never? ty)
+            (if known
+                (return-unless (= first ty)
+                    (type-error cx (. operand span)
+                        (+ "operator '" op "' operand type mismatch: expected "
+                            (show-ty first) ", found " (show-ty ty))))
+                (do
+                    (return-if (not (or (numeric-ty? ty) (and (= op "+") (= ty (TyString)))))
+                        (type-error cx (. operand span)
+                            (+ "operator '" op "' does not support " (show-ty ty))))
+                    (set known true)
+                    (set first ty)
+                )))
+    )
+    first
+))
+
+; Binary `-`, `/` and `%`: the right operand is checked against the left.
+(fn check-arith-pair ((param cx Checker) (param op string) (param operands (array Expr))) Ty (
+    (let left (check-expr cx (at operands 0) (WantAny)))
+    (return-if (bad? cx) (TyNever))
+    (let right (check-expr cx (at operands 1) (if (never? left) (WantAny) (WantTy left))))
+    (return-if (bad? cx) (TyNever))
+    (let ty (if (never? left) right left))
+    (return-if (never? ty) (TyNever))
+    (if (numeric-ty? ty)
+        ty
+        (type-error cx (. (at operands 0) span)
+            (+ "operator '" op "' does not support " (show-ty ty))))
+))
+
+(export (fn check-binary ((param cx Checker) (param op string) (param operands (array Expr)) (param span Span)) Ty (
+    (let count (len operands))
+    (match op
+        (case "+" (check-fold-op cx op operands span))
+        (case "*" (check-fold-op cx op operands span))
+        (case "-"
+            (when (= count 1)
+                (let ty (check-expr cx (at operands 0) (WantAny)))
+                (return-if (bad? cx) (TyNever))
+                (if (or (never? ty) (numeric-ty? ty))
+                    (return ty)
+                    (return
+                        (type-error cx (. (at operands 0) span)
+                            (+ "operator '-' does not support " (show-ty ty))))))
+            (if (= count 2)
+                (check-arith-pair cx op operands)
+                (type-error cx span "operator '-' expects 1 or 2 operands"))
+        )
+        (else
+            (return-if (not (= count 2))
+                (type-error cx span (+ "operator '" op "' expects exactly 2 operands")))
+            (return-if (or (= op "/") (= op "%")) (check-arith-pair cx op operands))
+            (let left (check-expr cx (at operands 0) (WantAny)))
+            (return-if (bad? cx) (TyNever))
+            (let right (check-expr cx (at operands 1) (WantAny)))
+            (return-if (bad? cx) (TyNever))
+            (if (or (= op "=") (= op "!="))
+                (if (and (not (= left right)) (not (never? left)) (not (never? right)))
+                    (type-error cx (. (at operands 1) span)
+                        (+ "operator '" op "' operand type mismatch: " (show-ty left) " and "
+                            (show-ty right)))
+                    (TyBool))
+                (if (or (never? left) (never? right))
+                    (TyBool)
+                    (if (or
+                        (and (numeric-ty? left) (= left right))
+                        (and (= left (TyString)) (= right (TyString))))
+                        (TyBool)
+                        (type-error cx span
+                            (+ "operator '" op "' cannot compare " (show-ty left) " and "
+                                (show-ty right))))))
+        )
+    )
+)))

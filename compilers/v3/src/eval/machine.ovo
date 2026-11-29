@@ -1,0 +1,343 @@
+; Compile-time interpreter: the machine, values, variables and checked arithmetic.
+
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../modules.ovo" _ *)
+(import "@std/macros.ovo" _ (unless return-if return-unless each-index each dec!))
+
+(export (enum Value (
+    (case VUnit)
+    (case VInt int)
+    (case VFloat float)
+    (case VBool bool)
+    (case VStr string)
+    ; an array or struct on the heap (reference semantics)
+    (case VRef int)
+    ; internal variant name and payload
+    (case VEnum string (array Value))
+    ; a closure: a function's internal name (a function used as a value), or
+    ; "" for a lambda with the values of its captures
+    (case VClosure string Lambda (array Value))
+)))
+
+; type-name is "" for arrays, the struct's internal name otherwise.
+(export (struct HeapObj (
+    (field type-name string)
+    (field items (array Value))
+)))
+
+(export (struct EvalScope (
+    (field names (array string))
+    (field values (array Value))
+)))
+
+(export (struct Machine (
+    (field program Program)
+    (field cx Checker)
+    (field heap (array HeapObj))
+    (field scopes (array EvalScope))
+    (field returning bool)
+    (field ret-value Value)
+    (field failed bool)
+    (field message string)
+    (field span Span)
+    (field steps int)
+    (field depth int)
+    ; functions entered, innermost last (for error messages)
+    (field calls (array string))
+    (field gensyms int)
+)))
+
+(export (fn step-limit () int (10000000)))
+
+(export (fn depth-limit () int (2000)))
+
+(export (fn new-machine ((param program Program) (param cx Checker)) Machine (
+    (Machine program cx (array) (array) false (VUnit) false "" (Span 0 0) 0 0 (array) 0)
+)))
+
+; `m` ready to expand another module's macros with the same compile-time
+; program: the run state is cleared, as in a new machine, so expansions (and
+; gensym's names, numbered per module) are the same as with one.
+(export (fn reset-machine ((param m Machine)) Unit (
+    (set-field m heap (array))
+    (set-field m scopes (array))
+    (set-field m returning false)
+    (set-field m ret-value (VUnit))
+    (set-field m failed false)
+    (set-field m message "")
+    (set-field m span (Span 0 0))
+    (set-field m steps 0)
+    (set-field m depth 0)
+    (set-field m calls (array))
+    (set-field m gensyms 0)
+)))
+
+(export (fn stop ((param m Machine) (param span Span) (param message string)) Value (
+    (unless (. m failed)
+        (set-field m failed true)
+        (set-field m message message)
+        (set-field m span span))
+    (VUnit)
+)))
+
+(export (fn halted? ((param m Machine)) bool (
+    (or (. m failed) (. m returning))
+)))
+
+; --- heap and values ------------------------------------------------------------
+
+(export (fn alloc ((param m Machine) (param type-name string) (param items (array Value))) Value (
+    (push (. m heap) (HeapObj type-name items))
+    (VRef (- (len (. m heap)) 1))
+)))
+
+(export (fn object ((param m Machine) (param value Value)) HeapObj (
+    (match value
+        (case VRef (index) (at (. m heap) index))
+        (else (HeapObj "" (array)))
+    )
+)))
+
+(export (fn int-of ((param value Value)) int (
+    (match value (case VInt (n) n) (else 0))
+)))
+
+(export (fn float-of ((param value Value)) float (
+    (match value (case VFloat (x) x) (else 0.0))
+)))
+
+(export (fn bool-of ((param value Value)) bool (
+    (match value (case VBool (b) b) (else false))
+)))
+
+(export (fn str-of ((param value Value)) string (
+    (match value (case VStr (s) s) (else ""))
+)))
+
+(export (fn strings-of ((param m Machine) (param value Value)) (array string) (
+    (let items (. (object m value) items))
+    (let result (array string) (array))
+    (each-index index (len items)
+        (push result (str-of (at items index)))
+    )
+    result
+)))
+
+(export (fn string-array ((param m Machine) (param items (array string))) Value (
+    (let values (array Value) (array))
+    (each-index index (len items)
+        (push values (VStr (at items index)))
+    )
+    (alloc m "" values)
+)))
+
+(export (fn values-equal ((param m Machine) (param left Value) (param right Value)) bool (
+    (match left
+        (case VRef (a)
+            (let b (match right (case VRef (index) index) (else -1)))
+            (let x (at (. m heap) a))
+            (let y (at (. m heap) b))
+            (return-if (or (not (= (. x type-name) (. y type-name))) (not (= (len (. x items)) (len (. y items)))))
+                false)
+            (each-index index (len (. x items))
+                (return-unless (values-equal m (at (. x items) index) (at (. y items) index))
+                    false)
+            )
+            true
+        )
+        (case VEnum (variant payload)
+            (match right
+                (case VEnum (other other-payload)
+                    (return-if (or (not (= variant other)) (not (= (len payload) (len other-payload))))
+                        false)
+                    (each-index index (len payload)
+                        (return-unless (values-equal m (at payload index) (at other-payload index))
+                            false)
+                    )
+                    true
+                )
+                (else false)
+            )
+        )
+        (case VFloat (x) (= x (float-of right)))
+        (case VClosure (name lambda-def captures)
+            (match right
+                (case VClosure (other other-lambda other-captures)
+                    (return-unless (and (= name other) (= (. lambda-def id) (. other-lambda id))) false)
+                    (each-index index (len captures)
+                        (return-unless (values-equal m (at captures index) (at other-captures index))
+                            false))
+                    true
+                )
+                (else false)
+            )
+        )
+        (else (= left right))
+    )
+)))
+
+; `{:?}` of a string, as a nested string displays: the host's own display
+; of a one-element array, without the brackets.
+(export (fn quoted ((param text string)) string (
+    (let shown (str (array text)))
+    (take-chars (drop-chars shown 1) (- (len shown) 2))
+)))
+
+(export (fn show-value ((param m Machine) (param value Value) (param nested bool)) string (
+    (match value
+        (case VUnit () "()")
+        (case VInt (n) (str n))
+        (case VFloat (x) (str x))
+        (case VBool (b) (str b))
+        (case VStr (s) (if nested (quoted s) s))
+        (case VClosure (name lambda-def captures) "<fn>")
+        (case VRef (index)
+            (let target (at (. m heap) index))
+            (let parts (array string) (array))
+            (each-index k (len (. target items))
+                (push parts (show-value m (at (. target items) k) true))
+            )
+            (if (= (. target type-name) "")
+                (+ "[" (join parts ", ") "]")
+                (+ (short-name (. target type-name)) "(" (join parts ", ") ")"))
+        )
+        (case VEnum (variant payload)
+            (let ctor (at (. (. m cx) ctors) (find-ctor (. m cx) variant)))
+            (let name (+ (short-name (. ctor enum-name)) "." (short-name variant)))
+            (if (= (len payload) 0)
+                name
+                (do
+                    (let parts (array string) (array))
+                    (each-index k (len payload)
+                        (push parts (show-value m (at payload k) true))
+                    )
+                    (+ name "(" (join parts ", ") ")")
+                ))
+        )
+    )
+)))
+
+; --- variables -------------------------------------------------------------------
+
+(export (fn push-eval-scope ((param m Machine)) Unit (
+    (push (. m scopes) (EvalScope (array) (array)))
+)))
+
+(export (fn pop-eval-scope ((param m Machine)) Unit (
+    (remove (. m scopes) (- (len (. m scopes)) 1))
+)))
+
+(export (fn define ((param m Machine) (param name string) (param value Value)) Unit (
+    (return-if (= name "_"))
+    (let scope (at (. m scopes) (- (len (. m scopes)) 1)))
+    (push (. scope names) name)
+    (push (. scope values) value)
+)))
+
+(export (fn lookup-value ((param m Machine) (param name string)) Value (
+    (let scope-index (- (len (. m scopes)) 1))
+    (while (>= scope-index 0)
+        (let scope (at (. m scopes) scope-index))
+        (let index (- (len (. scope names)) 1))
+        (while (>= index 0)
+            (return-if (= (at (. scope names) index) name) (at (. scope values) index))
+            (dec! index)
+        )
+        (dec! scope-index)
+    )
+    (VUnit)
+)))
+
+; Whether a variable `name` is in scope.
+(export (fn bound? ((param m Machine) (param name string)) bool (
+    (each scope (. m scopes)
+        (return-if (contains (. scope names) name) true))
+    false
+)))
+
+(export (fn assign ((param m Machine) (param name string) (param value Value)) Unit (
+    (let scope-index (- (len (. m scopes)) 1))
+    (while (>= scope-index 0)
+        (let scope (at (. m scopes) scope-index))
+        (let index (- (len (. scope names)) 1))
+        (while (>= index 0)
+            (return-if (= (at (. scope names) index) name)
+                (set-at (. scope values) index value))
+            (dec! index)
+        )
+        (dec! scope-index)
+    )
+)))
+
+; --- checked integer arithmetic ----------------------------------------------
+
+(export (fn int-min () int (-9223372036854775808)))
+
+(fn int-max () int (9223372036854775807))
+
+(fn add-overflows? ((param a int) (param b int)) bool (
+    (or (and (> b 0) (> a (- (int-max) b))) (and (< b 0) (< a (- (int-min) b))))
+))
+
+(fn sub-overflows? ((param a int) (param b int)) bool (
+    (or (and (< b 0) (> a (+ (int-max) b))) (and (> b 0) (< a (+ (int-min) b))))
+))
+
+(fn mul-overflows? ((param a int) (param b int)) bool (
+    (if (or (= a 0) (= b 0))
+        false
+        (if (> a 0)
+            (if (> b 0) (> a (/ (int-max) b)) (< b (/ (int-min) a)))
+            (if (> b 0) (< a (/ (int-min) b)) (< b (/ (int-max) a)))))
+))
+
+(export (fn arithmetic ((param m Machine) (param op string) (param left Value) (param right Value) (param span Span)) Value (
+    (match left
+        (case VInt (a)
+            (let b (int-of right))
+            (match op
+                (case "+" (if (add-overflows? a b) (stop m span "integer overflow") (VInt (+ a b))))
+                (case "-" (if (sub-overflows? a b) (stop m span "integer overflow") (VInt (- a b))))
+                (case "*" (if (mul-overflows? a b) (stop m span "integer overflow") (VInt (* a b))))
+                (else
+                    (return-if (= b 0) (stop m span "division by zero"))
+                    (return-if (and (= a (int-min)) (= b -1)) (stop m span "integer overflow"))
+                    (VInt (if (= op "/") (/ a b) (% a b)))
+                )
+            )
+        )
+        (case VFloat (x)
+            (let y (float-of right))
+            (VFloat
+                (match op
+                    (case "+" (+ x y))
+                    (case "-" (- x y))
+                    (case "*" (* x y))
+                    (case "/" (/ x y))
+                    (else (% x y))
+                ))
+        )
+        (else (VStr (+ (str-of left) (str-of right))))
+    )
+)))
+
+(export (fn compare-values ((param op string) (param left Value) (param right Value)) bool (
+    (match left
+        (case VInt (a)
+            (let b (int-of right))
+            (match op (case "<" (< a b)) (case "<=" (<= a b)) (case ">" (> a b)) (else (>= a b)))
+        )
+        (case VFloat (a)
+            (let b (float-of right))
+            (match op (case "<" (< a b)) (case "<=" (<= a b)) (case ">" (> a b)) (else (>= a b)))
+        )
+        (else
+            (let a (str-of left))
+            (let b (str-of right))
+            (match op (case "<" (< a b)) (case "<=" (<= a b)) (case ">" (> a b)) (else (>= a b)))
+        )
+    )
+)))

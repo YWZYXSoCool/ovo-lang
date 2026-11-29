@@ -1,0 +1,106 @@
+; @std/arrays.ovo: higher-order functions on arrays of ints and strings
+; (docs/stdlib.md). Without generics there is one version per element type.
+
+(export
+    ; --- int ------------------------------------------------------------------
+
+    (fn map-ints ((param items (array int)) (param f (fn (int) int))) (array int) (
+        (let out (array int) (array))
+        (let index 0)
+        (while (< index (len items))
+            (push out (f (at items index)))
+            (set index (+ index 1)))
+        out
+    ))
+
+    (fn filter-ints ((param items (array int)) (param keep (fn (int) bool))) (array int) (
+        (let out (array int) (array))
+        (let index 0)
+        (while (< index (len items))
+            (if (keep (at items index)) (push out (at items index)) unit)
+            (set index (+ index 1)))
+        out
+    ))
+
+    ; (fold-ints items start f): f(...f(f(start, items[0]), items[1])...)
+    (fn fold-ints ((param items (array int)) (param start int) (param f (fn (int int) int))) int (
+        (let acc start)
+        (let index 0)
+        (while (< index (len items))
+            (set acc (f acc (at items index)))
+            (set index (+ index 1)))
+        acc
+    ))
+
+    ; The index of the first element `test` accepts, or -1.
+    (fn find-int ((param items (array int)) (param test (fn (int) bool))) int (
+        (let index 0)
+        (while (< index (len items))
+            (if (test (at items index)) (return index) unit)
+            (set index (+ index 1)))
+        -1
+    ))
+
+    ; Sorts in place, stable; `before` says whether its first argument goes
+    ; before its second.
+    (fn sort-ints-by! ((param items (array int)) (param before (fn (int int) bool))) Unit (
+        (let index 1)
+        (while (< index (len items))
+            (let value (at items index))
+            (let slot index)
+            (while (and (> slot 0) (before value (at items (- slot 1))))
+                (set-at items slot (at items (- slot 1)))
+                (set slot (- slot 1)))
+            (set-at items slot value)
+            (set index (+ index 1)))
+    ))
+
+    ; --- string ---------------------------------------------------------------
+
+    (fn map-strings ((param items (array string)) (param f (fn (string) string))) (array string) (
+        (let out (array string) (array))
+        (let index 0)
+        (while (< index (len items))
+            (push out (f (at items index)))
+            (set index (+ index 1)))
+        out
+    ))
+
+    (fn filter-strings ((param items (array string)) (param keep (fn (string) bool))) (array string) (
+        (let out (array string) (array))
+        (let index 0)
+        (while (< index (len items))
+            (if (keep (at items index)) (push out (at items index)) unit)
+            (set index (+ index 1)))
+        out
+    ))
+
+    (fn fold-strings ((param items (array string)) (param start string) (param f (fn (string string) string))) string (
+        (let acc start)
+        (let index 0)
+        (while (< index (len items))
+            (set acc (f acc (at items index)))
+            (set index (+ index 1)))
+        acc
+    ))
+
+    (fn find-string ((param items (array string)) (param test (fn (string) bool))) int (
+        (let index 0)
+        (while (< index (len items))
+            (if (test (at items index)) (return index) unit)
+            (set index (+ index 1)))
+        -1
+    ))
+
+    (fn sort-strings-by! ((param items (array string)) (param before (fn (string string) bool))) Unit (
+        (let index 1)
+        (while (< index (len items))
+            (let value (at items index))
+            (let slot index)
+            (while (and (> slot 0) (before value (at items (- slot 1))))
+                (set-at items slot (at items (- slot 1)))
+                (set slot (- slot 1)))
+            (set-at items slot value)
+            (set index (+ index 1)))
+    ))
+)

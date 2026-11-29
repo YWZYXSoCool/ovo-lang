@@ -25,7 +25,7 @@
 - 名字列表中的每个名字必须是该模块的导出（含它再导出的名字），否则为编译错误；列表中不能重复。
 - 直接引入枚举时，其变体一并直接引入；直接引入单个变体名也可以。
 - 同一个文件中，同一模块只能导入一次；别名在本文件内不能重复。
-- `import`、`export` 与 `include` 在 v1 中都是保留名：不能用作任何定义的名字；写在表达式位置时报“… forms are only allowed at top level”（与 `fn` 等相同）。v0 中 `include` 仍不是保留名。
+- `import`、`export` 与 `include` 在 v1 中都是保留名（`export-package`、`export-super`、`export-in` 自 v3 起也是）：不能用作任何定义的名字；写在表达式位置时报“… forms are only allowed at top level”（与 `fn` 等相同）。v0 中 `include` 仍不是保留名。
 
 ## 3. 带前缀的名字
 
@@ -61,6 +61,25 @@
 - **再导出**：项为带前缀的名字或直接引入的名字时，以其短名字导出（`lex.Span` 导出为 `Span`）。再导出枚举时变体一并导出。再导出的名字与本模块的其他导出不能重名。
 - **公开接口不能引用私有类型**：导出函数的参数与返回类型、导出结构体的字段类型、导出枚举的载荷类型中，不能出现本模块未导出的结构体或枚举，否则为编译错误。
 
+## 4.1 限定范围的导出（v3 起）
+
+在 `export` 之外新增三个关键字，写法与 `export` 相同，只是导出的名字只对一部分模块可见，类似 Rust 的 `pub(crate)`、`pub(super)`、`pub(in path)`。`export` 本身不变，仍是公开导出。
+
+```text
+(export ...)                    ; 公开：任何模块
+(export-package ...)            ; 本包内的模块
+(export-super ...)              ; 本包内、与本文件同目录（含子目录）的模块
+(export-in ".." ...)            ; 本包内、该目录（含子目录）下的模块
+```
+
+- **包**：模块所在的包，是目录包含它的 `--pkg <名字>=<目录>`（含 `--std` 的 `std`；有多个时取最内层）；不在任何包目录中的模块同属“根包”。`ovos` 为每个包（含根包自己）传一条 `--pkg`，所以在 ovos 包中 `export-package` 就是“本 ovos 包”。
+- `export-in` 的第一项是目录（字符串），相对本文件所在目录，必须是包含本文件的目录（`"."`、`".."`、`"../.."` 等），否则为编译错误；缺少目录也是编译错误。`export-super` 等同于 `(export-in "." ...)`。目录范围同样只包括本包的模块。
+- `export-package`、`export-super`、`export-in` 与 `export` 一样是保留名，只能出现在顶层，可以有多个，其中的项（定义、宏、再导出的名字）规则与 `export` 相同；宏展开也可以产生它们。
+- 看不到的名字：`(import ... (name))` 与 `alias.name` 报 “'name' is exported by module '…' only within …”；`*` 只引入看得到的名字。宏同理。
+- **再导出**不能比原来的导出更宽：`(export inner.helper)` 再导出一个 `export-package` 的名字报 “… is visible only within package '…' and cannot be re-exported more widely”；再导出可以更窄，如 `(export-package inner.helper)`。
+- **接口规则**推广为：导出的函数、结构体、枚举的签名中出现的类型，其可见范围必须覆盖该定义的可见范围（例如公开函数不能返回 `export-super` 的结构体），否则报 “exported function 'make' is visible everywhere but exposes the type 'Secret', which is visible only within …”。本模块未导出的类型仍报第 4 节的 “exposes the private type”。
+- 测试：`tests/modules/export-*`、`tests/macros/scoped-export*`。v3 由 v2 构建，所以编译器自身的源码要到 v4 才能使用这些关键字。
+
 ## 5. 名字空间与冲突
 
 - 每个模块有独立的顶层名字空间，包含本模块的定义（函数、结构体、枚举、变体）与直接引入的名字。不同模块可以有同名定义。
@@ -81,7 +100,7 @@
 
 - `_` 不能作为值使用（`(println "{}" _)` 是编译错误），`(set _ ...)` 也是编译错误。
 - `_` 不能作为函数、结构体、枚举、变体、字段的名字。
-- 种子把 `_`、`import`、`export`、`include` 都当作普通标识符；这是 v1 与种子在不使用模块的程序上仅有的差异。仓库现有代码中没有用它们作名字的地方。
+- 种子把 `_`、`import`、`export`（及 v3 的 `export-package` 等）、`include` 都当作普通标识符；这是 v1 与种子在不使用模块的程序上仅有的差异。仓库现有代码中没有用它们作名字的地方。
 
 ## 6.1 函数声明 `decl`
 
@@ -95,6 +114,53 @@
 - 参数与返回值按运行时 ABI 对应 C 类型：`int` → `int64_t`，`float` → `double`，`bool` → `bool`，`string` → `OvoStr *`，数组 → `OvoArray *`，结构体与枚举 → 指针，`Unit` 返回 → `void`（见 `compilers/v3/runtime/ovort.h`）。
 - `main` 不能是声明。
 - 同一模块中声明与定义同名，按重复定义报错。
+
+## 6.2 C 类型与 `(symbol ...)`（v3 起）
+
+外部函数（不绑定内置函数的 `decl`）的参数与返回类型可以写 C 类型，于是无需胶水代码即可直接调用现有 C 库（实现：`compilers/v3/src/typeck/ffi.ovo`）：
+
+```text
+(decl strlen ((param s c-string)) c-size)
+(decl c-abs ((param n c-int)) c-int (symbol "abs"))   ; C 符号另取名字
+(decl hypot ((param x c-double) (param y c-double)) c-double)
+```
+
+| C 类型 | C 中 | ovo 中 |
+| --- | --- | --- |
+| `c-char` `c-schar` `c-uchar` `c-short` `c-ushort` `c-int` `c-uint` `c-long` `c-ulong` `c-longlong` `c-ulonglong` `c-size` `c-ssize` | 对应的 C 整数类型（x86-64 Linux，LP64） | `int` |
+| `c-int8` … `c-int64`、`c-uint8` … `c-uint64` | `int8_t` … `uint64_t` | `int` |
+| `c-float`、`c-double` | `float`、`double` | `float` |
+| `c-bool` | `bool` | `bool` |
+| `c-string` | `const char *`（NUL 结尾） | `string` |
+
+- **转换**：调用时，`int` 实参必须在 C 类型的范围内，否则为运行时错误（“3000000000 is out of range for C type c-int (-2147483648..2147483647)”），再截断为 C 类型；结果按有无符号扩展回 `int`，`c-uint64` 等超出 `int` 的结果为运行时错误。`c-float` 实参舍入为 `float`。`c-string` 实参直接传字符串的字节（含 NUL 字符时为运行时错误），C 不得修改它；返回的 `char *` 被复制为 ovo 字符串，`NULL` 或不是合法 UTF-8 时为运行时错误。
+- C 类型只能出现在外部 `decl` 的签名中，且不能嵌套在 `(array ...)` 里；写在别处报 “C type 'c-int' is only valid in the signature of an external decl”。绑定内置函数的 `decl` 不能使用 C 类型或 `(symbol ...)`。
+- **`(symbol "c_name")`**：可选的第五项，指定 C 符号（必须是 C 标识符）。用于名字与 ovo 保留名冲突（`abs`）、含 `?`/`!`（`(decl odd? ... (symbol "is_odd"))`）等情形。
+- 没有写 C 类型的参数仍按运行时 ABI 传递（上一节）。C 头文件中的函数可以用 `ovos bindgen` 自动生成这样的声明，C 代码与库可以写在包清单的 `(native ...)` 中（`docs/ovos.md`）。
+- 测试：`tests/modules/ffi-*`。
+
+## 6.3 不透明类型、C 结构体与回调（v3 起）
+
+```text
+(opaque FILE)                                   ; C 指针类型：值只能来自 C
+(decl fopen ((param path c-string) (param mode c-string)) FILE)
+
+(c-struct Point ((field x c-int) (field y c-double) (field name c-string)))
+(decl point-norm ((param p Point)) c-double)    ; C 收到 struct point *
+
+(callback on-item ((param n c-int) (param data Tally)) c-int (...))
+(decl each-item ((param f c-function) (param data Tally)) Unit)
+(each-item (c-function on-item) tally)
+```
+
+- **`(opaque Name)`**：值是 C 指针，可以存进变量、字段与数组，作为 `decl` 的参数与结果原样传递。不能在 ovo 中构造（报 “opaque type 'Name' cannot be constructed in ovo”），没有字段。`=` 比较指针是否相同；显示为 `<Name>`，空指针为 `<Name null>`。
+- **`(c-struct Name ((field f T) ...))`**：按 C 的布局存放（x86-64 Linux）。字段类型是 C 类型，或不透明类型、C 结构体（作为指针，所以可以引用自身，如链表）。可以在 ovo 中构造（内存在 GC 堆上，C 只能在 ovo 仍引用它时使用），也可以来自 C；作为 `decl` 的参数与结果传递指针。读写字段时按 6.2 的规则转换；空指针的字段访问为运行时错误（“null pointer: cannot access a field of C struct Name”）。`=` 比较指针；显示为 `Name(字段...)`，空指针为 `<Name null>`。
+- **`(null? x)`**：内置函数，`x` 为不透明类型、C 结构体或 `c-function` 时判断是否为空指针。
+- **`(callback name (params...) ret body...)`**：写法与 `fn` 相同，签名中可以使用 C 类型。它仍是普通的 ovo 函数（ovo 中照常调用，参数为对应的 ovo 类型），另外生成一个 C 符号为 `name`（`-` 换成 `_`，不能含 `?`/`!`）的 C 入口：转换参数，调用函数（调用栈中可见），再转换结果。
+- **`(c-function name)`**：回调的函数指针，类型为内置的不透明类型 `c-function`，传给 `decl` 中类型为 `c-function` 的参数；`name` 可以带模块前缀。对非回调使用报 “c-function expects the name of a callback”。
+- **C 持有 ovo 值**：`decl` 与 `callback` 中 ovo 自身类型的参数（结构体、数组、字符串）以指针原样传递，所以可以把 ovo 结构体作为 C 的 `void *` 用户数据传出、再在回调中取回。C 只能在调用期间持有它（GC 不扫描 C 自己分配的内存）。
+- `opaque`、`c-struct`、`callback`、`c-function`、`null?` 是保留名。宏展开时不存在 C 指针：`null?` 为 `false`，`c-function` 报错。`ovos bindgen` 把头文件中指向结构体的指针（`FILE *`、`struct x *`、`typedef struct x *xp`）生成为 `(opaque ...)`。
+- 测试：`tests/modules/ffi-opaque`、`ffi-c-struct`、`ffi-callback`、`ffi-across-modules` 等。
 
 ## 7. 名字的显示
 

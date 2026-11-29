@@ -1,0 +1,4 @@
+(import "inner.ovo" inner)
+(export-package inner.helper)
+(export
+    (fn value () int ((helper))))

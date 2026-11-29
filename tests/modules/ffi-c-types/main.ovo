@@ -1,0 +1,14 @@
+; Each C type kind across the boundary (impl.c, passed with --link).
+(decl negate8 ((param n c-int8)) c-int8)
+(decl double16 ((param n c-uint16)) c-uint16)
+(decl big () c-uint64)
+(decl last-byte ((param s c-string)) c-uchar)
+(decl odd? ((param n c-int)) c-bool (symbol "is_odd"))
+(decl greeting () c-string)
+(decl half ((param x c-float)) c-float)
+
+(fn main () Unit (
+    (println "{} {} {}" (negate8 -128) (negate8 5) (double16 40000))
+    (println "{} {} {} {}" (big) (last-byte "abc") (odd? 7) (odd? 8))
+    (println "{} {}" (greeting) (half 3.0))
+))

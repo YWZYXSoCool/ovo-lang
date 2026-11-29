@@ -1,0 +1,60 @@
+; Every macro of @std/macros.ovo.
+(import "@std/macros.ovo" _ *)
+
+(fn sign ((param n int)) string (
+    (cond
+        ((< n 0) "negative")
+        ((= n 0) "zero")
+        (else "positive"))
+))
+
+(fn first-even ((param items (array int))) int (
+    (each n items
+        (return-if (= (% n 2) 0) n))
+    -1
+))
+
+(fn check ((param ok bool)) Unit (
+    (return-unless ok)
+    (println "checked")
+))
+
+(fn main () Unit (
+    (let items (array 3 8 5 12))
+    (when (> (len items) 2) (println "when: one form"))
+    (when true
+        (print "when: ")
+        (println "several forms"))
+    (unless false (println "unless"))
+    (println "cond: {} {} {}" (sign -4) (sign 0) (sign 9))
+    (cond ((= (len items) 4) (println "cond without else")))
+    (println "return-if: {} {}" (first-even items) (first-even (array 1 3)))
+    (check false)
+    (check true)
+
+    (let total 0)
+    (each n items (set total (+ total n)))
+    (println "each: {}" total)
+    (each-index i (len items) (print "{}:{} " i (at items i)))
+    (println "")
+    (let count 0)
+    (times 3 (inc! count))
+    (dec! count)
+    (println "times, inc!, dec!: {}" count)
+    ; each visits what the body pushes; the array expression runs once
+    (let grow (array 1))
+    (each n grow (when (< n 3) (push grow (+ n 1))))
+    (println "growing: {}" grow)
+    (let all-items (array int) (array))
+    (push-all! all-items items)
+    (push-all! all-items (array 100))
+    (println "push-all!: {}" all-items)
+    (let words (array "a" "bb" "ccc"))
+    (push-all! words (split "d,e" ","))
+    (println "push-all! strings: {}" words)
+
+    (println "index-where: {} {}" (index-where n items (> n 6)) (index-where w words (= w "zz")))
+    (println "any?: {} {}" (any? n items (> n 10)) (any? n items (> n 100)))
+    (let empty (array int) (array))
+    (println "all?: {} {} {}" (all? n items (> n 2)) (all? n items (> n 3)) (all? n empty false))
+))

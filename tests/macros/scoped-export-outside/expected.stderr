@@ -1,0 +1,3 @@
+tests/macros/scoped-export-outside/main.ovo:2:33: error: 'twice' is exported by module 'tests/macros/scoped-export-outside/lib/macros.ovo' only within directory 'tests/macros/scoped-export-outside/lib'
+(fn main () Unit ((println "{}" (m.twice 2))))
+                                ^

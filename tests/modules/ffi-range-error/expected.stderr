@@ -1,0 +1,4 @@
+tests/modules/ffi-range-error/main.ovo:2:33: runtime error: 3000000000 is out of range for C type c-int (-2147483648..2147483647)
+(fn main () Unit ((println "{}" (c-abs 3000000000))))
+                                ^
+  in function 'main'

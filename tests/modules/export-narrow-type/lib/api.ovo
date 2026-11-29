@@ -1,0 +1,3 @@
+(import "types.ovo" _ *)
+(export
+    (fn make () Secret ((Secret 1))))

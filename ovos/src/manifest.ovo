@@ -4,6 +4,11 @@
 ;   (dependencies
 ;       (util (path "../util"))
 ;       (json (git "https://example.com/json.git" (rev "v1.2"))))
+;   (native
+;       (sources "c/glue.c")         ; C files linked into programs using the package
+;       (include "c")                ; -I directories for them
+;       (libs "z")                   ; system libraries: -lz
+;       (lib-dirs "/opt/z/lib"))     ; -L directories
 ;
 ; `main` is optional (a library has none). A dependency is a local path
 ; (relative to the manifest) or a git repository (`rev`: a commit, tag or
@@ -15,6 +20,7 @@
 (import "@std/io.ovo" io)
 (import "@std/paths.ovo" paths)
 (import "@std/strings.ovo" text)
+(import "@std/macros.ovo" _ (when return-if return-unless each-index each inc!))
 
 (export
     (struct Dependency (
@@ -34,7 +40,12 @@
         (field name string)
         (field version string)
         (field main string)
-        (field dependencies (array Dependency))))
+        (field dependencies (array Dependency))
+        ; (native ...): paths joined with `dir`
+        (field native-sources (array string))
+        (field native-include (array string))
+        (field native-libs (array string))
+        (field native-lib-dirs (array string))))
 
     ; ok, or the error text (with file and position)
     (struct Loaded (
@@ -46,10 +57,9 @@
 
     (fn read-manifest ((param dir string)) Loaded (
         (let file (manifest-file dir))
-        (let empty (Manifest dir file "" "" "" (array)))
-        (if (not (io.file-exists? file))
-            (return (Loaded false (+ "could not find " file) empty))
-            unit)
+        (let empty (Manifest dir file "" "" "" (array) (array) (array) (array) (array)))
+        (return-if (not (io.file-exists? file))
+            (Loaded false (+ "could not find " file) empty))
         (match (read-text (io.read-file file))
             (case ReadError (message line col)
                 (Loaded false (located file line col message) empty))
@@ -60,13 +70,10 @@
     ; Package names: letters, digits, '-' and '_', starting with a letter.
     (fn valid-name? ((param name string)) bool (
         (let items (chars name))
-        (if (= (len items) 0) (return false) unit)
-        (if (not (text.ascii-letter? (at items 0))) (return false) unit)
-        (let index 0)
-        (while (< index (len items))
-            (let ch (at items index))
-            (if (or (text.ascii-alphanumeric? ch) (= ch "-") (= ch "_")) unit (return false))
-            (set index (+ index 1)))
+        (return-if (= (len items) 0) false)
+        (return-if (not (text.ascii-letter? (at items 0))) false)
+        (each ch items
+            (return-unless (or (text.ascii-alphanumeric? ch) (= ch "-") (= ch "_")) false))
         true
     ))
 )
@@ -90,45 +97,44 @@
 
 (fn interpret ((param file string) (param m Manifest) (param forms (array Syntax))) Loaded (
     (let seen-package false)
-    (let index 0)
-    (while (< index (len forms))
-        (let form (at forms index))
+    (each form forms
         (let items (items-of form))
         (let head (if (> (len items) 0) (text-of (at items 0)) ""))
         (match head
             (case "package"
-                (if seen-package (return (problem m form "more than one (package ...)")) unit)
+                (return-if seen-package (problem m form "more than one (package ...)"))
                 (set seen-package true)
                 (let k 1)
                 (while (< k (len items))
                     (let entry (at items k))
                     (let key (text-of (at (items-of entry) 0)))
                     (let value (string-entry entry key))
-                    (if (= value "")
-                        (return (problem m entry "expected (name \"...\"), (version \"...\") or (main \"...\")"))
-                        unit)
+                    (return-if (= value "")
+                        (problem m entry "expected (name \"...\"), (version \"...\") or (main \"...\")"))
                     (match key
                         (case "name" (set-field m name value))
                         (case "version" (set-field m version value))
                         (case "main" (set-field m main value))
                         (else (return (problem m entry (+ "unknown package field '" key "'"))))
                     )
-                    (set k (+ k 1)))
-                (if (not (valid-name? (. m name)))
-                    (return (problem m form "package needs (name \"...\"): letters, digits, '-' and '_'"))
-                    unit)
-                (if (= (. m version) "") (return (problem m form "package needs (version \"...\")")) unit)
+                    (inc! k))
+                (return-if (not (valid-name? (. m name)))
+                    (problem m form "package needs (name \"...\"): letters, digits, '-' and '_'"))
+                (return-if (= (. m version) "") (problem m form "package needs (version \"...\")"))
             )
             (case "dependencies"
                 (let k 1)
                 (while (< k (len items))
                     (let result (read-dependency m (at items k)))
-                    (if (not (. result ok)) (return result) unit)
-                    (set k (+ k 1)))
+                    (return-if (not (. result ok)) result)
+                    (inc! k))
             )
-            (else (return (problem m form "expected (package ...) or (dependencies ...)")))
-        )
-        (set index (+ index 1)))
+            (case "native"
+                (let result (read-native m form))
+                (return-if (not (. result ok)) result)
+            )
+            (else (return (problem m form "expected (package ...), (dependencies ...) or (native ...)")))
+        ))
     (if seen-package
         (Loaded true "" m)
         (Loaded false (located file 1 1 "missing (package ...)") m))
@@ -137,36 +143,67 @@
 (fn read-dependency ((param m Manifest) (param entry Syntax)) Loaded (
     (let items (items-of entry))
     (let usage "a dependency is (name (path \"dir\")) or (name (git \"url\" [(rev \"r\")]))")
-    (if (not (= (len items) 2)) (return (problem m entry usage)) unit)
+    (return-if (not (= (len items) 2)) (problem m entry usage))
     (let name (text-of (at items 0)))
-    (if (not (valid-name? name)) (return (problem m entry (+ "invalid package name '" name "'"))) unit)
+    (return-if (not (valid-name? name)) (problem m entry (+ "invalid package name '" name "'")))
     (let source (items-of (at items 1)))
     (let kind (if (> (len source) 0) (text-of (at source 0)) ""))
     (let line (. (loc-of entry) line))
-    (let index 0)
-    (while (< index (len (. m dependencies)))
-        (if (= (. (at (. m dependencies) index) name) name)
-            (return (problem m entry (+ "dependency '" name "' is listed more than once")))
-            unit)
-        (set index (+ index 1)))
+    (each-index index (len (. m dependencies))
+        (return-if (= (. (at (. m dependencies) index) name) name)
+            (problem m entry (+ "dependency '" name "' is listed more than once"))))
     (match kind
         (case "path"
-            (if (not (and (= (len source) 2) (string-node? (at source 1)))) (return (problem m entry usage)) unit)
+            (return-if (not (and (= (len source) 2) (string-node? (at source 1)))) (problem m entry usage))
             (push (. m dependencies) (Dependency name "path" (text-of (at source 1)) "" (. m dir) line))
         )
         (case "git"
-            (if (or (< (len source) 2) (> (len source) 3) (not (string-node? (at source 1))))
-                (return (problem m entry usage))
-                unit)
+            (return-if (or (< (len source) 2) (> (len source) 3) (not (string-node? (at source 1))))
+                (problem m entry usage))
             (let rev "HEAD")
-            (if (= (len source) 3)
-                (do
-                    (set rev (string-entry (at source 2) "rev"))
-                    (if (= rev "") (return (problem m entry usage)) unit))
-                unit)
+            (when (= (len source) 3)
+                (set rev (string-entry (at source 2) "rev"))
+                (return-if (= rev "") (problem m entry usage)))
             (push (. m dependencies) (Dependency name "git" (text-of (at source 1)) rev (. m dir) line))
         )
         (else (return (problem m entry usage)))
     )
+    (Loaded true "" m)
+))
+
+; (native (sources "a.c" ...) (include "dir" ...) (libs "z" ...) (lib-dirs "dir" ...))
+(fn read-native ((param m Manifest) (param form Syntax)) Loaded (
+    (let items (items-of form))
+    (let usage "native entries are (sources \"file.c\"...), (include \"dir\"...), (libs \"name\"...) or (lib-dirs \"dir\"...)")
+    (let k 1)
+    (while (< k (len items))
+        (let entry (at items k))
+        (let parts (items-of entry))
+        (return-if (< (len parts) 2) (problem m entry usage))
+        (let key (text-of (at parts 0)))
+        (let index 1)
+        (while (< index (len parts))
+            (let part (at parts index))
+            (return-if (not (string-node? part)) (problem m part usage))
+            (let value (text-of part))
+            (return-if (= value "") (problem m part usage))
+            (match key
+                (case "sources"
+                    (let file (paths.join-path (. m dir) value))
+                    (return-if (not (io.file-exists? file))
+                        (problem m part (+ "native source '" value "' not found")))
+                    (push (. m native-sources) file)
+                )
+                (case "include" (push (. m native-include) (paths.join-path (. m dir) value)))
+                (case "lib-dirs" (push (. m native-lib-dirs) (paths.join-path (. m dir) value)))
+                (case "libs"
+                    (return-if (or (text.starts-with value "-") (>= (text.index-of value " ") 0))
+                        (problem m part (+ "invalid library name '" value "'")))
+                    (push (. m native-libs) value)
+                )
+                (else (return (problem m entry usage)))
+            )
+            (inc! index))
+        (inc! k))
     (Loaded true "" m)
 ))

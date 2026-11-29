@@ -113,6 +113,14 @@ int64_t ovo_parse_int(const OvoStr *s, int64_t line, int64_t col);
 double ovo_parse_float(const OvoStr *s, int64_t line, int64_t col);
 int64_t ovo_to_int(double value, int64_t line, int64_t col);
 OvoStr *ovo_read_file(const OvoStr *path, int64_t line, int64_t col);
+
+/* C types of external functions: range checks and string conversions. */
+int64_t ovo_ffi_int(int64_t value, int64_t min, int64_t max, const OvoStr *type, int64_t line,
+                    int64_t col);
+int64_t ovo_ffi_uint64(int64_t value, const OvoStr *type, int64_t line, int64_t col);
+const char *ovo_ffi_cstr(const OvoStr *s, int64_t line, int64_t col);
+OvoStr *ovo_ffi_from_cstr(const char *p, int64_t line, int64_t col);
+void ovo_ffi_nonnull(const void *p, const OvoStr *type, int64_t line, int64_t col);
 void ovo_write_file(const OvoStr *path, const OvoStr *text, int64_t line, int64_t col);
 void ovo_append_file(const OvoStr *path, const OvoStr *text, int64_t line, int64_t col);
 OvoArray *ovo_read_lines(const OvoStr *path, int64_t line, int64_t col);

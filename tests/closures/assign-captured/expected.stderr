@@ -1,0 +1,3 @@
+tests/closures/assign-captured/main.ovo:3:44: error: cannot assign to 'total' inside a lambda: a lambda works on a copy of the variables it captures
+    (let add (lambda ((param x int)) Unit ((set total (+ total x)))))
+                                           ^

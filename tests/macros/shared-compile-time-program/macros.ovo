@@ -1,0 +1,9 @@
+(import "@std/syntax.ovo" _ *)
+
+(export
+    ; (twice-sum e): e evaluated once, through a gensym temporary
+    (macro twice-sum ((param e Syntax)) Syntax (
+        (let temp (atom (gensym "sum")))
+        (quasi (do (let (unquote temp) (unquote e)) (+ (unquote temp) (unquote temp))))
+    ))
+)

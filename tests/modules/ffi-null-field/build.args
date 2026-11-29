@@ -1,0 +1,2 @@
+--link
+tests/modules/ffi-null-field/impl.c

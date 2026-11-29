@@ -1,0 +1,2 @@
+(export-super
+    (fn hidden () int (1)))

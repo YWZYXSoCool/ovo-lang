@@ -1,0 +1,2 @@
+(export-package
+    (fn helper ((param s string)) string ((+ s "!"))))

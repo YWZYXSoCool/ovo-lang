@@ -1,0 +1,4 @@
+tests/modules/ffi-null-field/main.ovo:3:33: runtime error: null pointer: cannot access a field of C struct Pair
+(fn main () Unit ((println "{}" (. (no-pair) a))))
+                                ^
+  in function 'main'

@@ -1,0 +1,3 @@
+tests/modules/ffi-bad-symbol/main.ovo:1:18: error: expected (symbol "c_name") naming a C identifier
+(decl f () c-int (symbol "1x"))
+                 ^

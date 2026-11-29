@@ -1,0 +1,5 @@
+(fn main () Unit (
+    (let total 0)
+    (let add (lambda ((param x int)) Unit ((set total (+ total x)))))
+    (add 1)
+))

@@ -1,0 +1,3 @@
+tests/modules/ffi-not-a-callback/main.ovo:2:33: error: c-function expects the name of a callback, found 'plain'
+(fn main () Unit ((println "{}" (c-function plain))))
+                                ^

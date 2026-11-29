@@ -1,0 +1,3 @@
+tests/closures/call-non-closure/main.ovo:1:34: error: expected an expression form
+(fn main () Unit ((println "{}" ((+ 1 2) 3))))
+                                 ^

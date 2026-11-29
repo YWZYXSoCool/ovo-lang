@@ -1,0 +1,4 @@
+(fn main () Unit (
+    (let f (lambda ((param x int)) int (x)))
+    (println "{}" (f 1 2))
+))

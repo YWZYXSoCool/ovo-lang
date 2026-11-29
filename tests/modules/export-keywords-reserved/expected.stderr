@@ -1,0 +1,3 @@
+tests/modules/export-keywords-reserved/main.ovo:2:10: error: 'export-super' is reserved and cannot be used as a variable name
+    (let export-super 1)
+         ^

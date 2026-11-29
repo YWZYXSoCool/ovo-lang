@@ -5,7 +5,7 @@
 (import "util.ovo" _ *)
 (import "surface.ovo" _ *)
 (import "sources.ovo" _ *)
-(import "macros.ovo" _ (each-index return-if))
+(import "@std/macros.ovo" _ (when unless return-if each-index inc!))
 
 (fn line-width () int (96))
 
@@ -69,10 +69,15 @@
                 (set packing false)
                 (set line (+ line "\n" (spaces inner) (render-node (at items index) inner)))
             ))
-        (set index (+ index 1))
+        (inc! index)
     )
     (+ line ")")
 )))
+
+; "(export", "(export-package", ..., opening the form that exports to `vis`.
+(fn export-head ((param vis Vis)) string (
+    (if (= (. vis written) "") "(export" (+ "(" (. vis written)))
+))
 
 (fn atom-node ((param text string) (param span Span)) Node (
     (Node (NodeAtom text) span)
@@ -94,7 +99,7 @@
     (let out (array string) (array))
     (each-index index (len (. loaded modules))
         (let unit-info (at (. loaded modules) index))
-        (if (> index 0) (push out "\n") unit)
+        (when (> index 0) (push out "\n"))
         (push out (+ ";; module " (. unit-info path) (if (= index 0) " (root)" "") "\n"))
         (each-index k (len (. unit-info imports))
             (push out (+ (import-text loaded (at (. unit-info imports) k)) "\n")))
@@ -103,11 +108,24 @@
             (let parts (list-items node))
             (let name (if (> (len parts) 1) (atom-text (at parts 1)) ""))
             (push out "\n")
-            (if (and (not (= name "")) (contains (. unit-info exported) name))
-                (push out (+ "(export\n    " (render-node node 4) ")\n"))
+            (let exported (if (= name "") -1 (index-of (. unit-info exported) name)))
+            (if (>= exported 0)
+                (push out
+                    (+ (export-head (at (. unit-info exported-vis) exported)) "\n    "
+                        (render-node node 4) ")\n"))
                 (push out (+ (render-node node 0) "\n"))))
-        (if (> (len (. unit-info reexports)) 0)
-            (push out (+ "\n(export " (join (. unit-info reexports) " ") ")\n"))
-            unit))
+        ; re-exports, one (export ...) per scope, in order of first use
+        (let scopes (array string) (array))
+        (each-index k (len (. unit-info reexports))
+            (let written (. (at (. unit-info reexport-vis) k) written))
+            (unless (contains scopes written) (push scopes written)))
+        (each-index k (len scopes)
+            (let names (array string) (array))
+            (each-index m (len (. unit-info reexports))
+                (when (= (. (at (. unit-info reexport-vis) m) written) (at scopes k))
+                    (push names (at (. unit-info reexports) m))))
+            (push out
+                (+ "\n" (if (= (at scopes k) "") "(export" (+ "(" (at scopes k))) " " (join names " ")
+                    ")\n"))))
     (join out "")
 )))

@@ -1,0 +1,4 @@
+--link
+tests/modules/ffi-c-struct/impl.c
+--link
+-lm

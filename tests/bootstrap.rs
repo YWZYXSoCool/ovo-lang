@@ -2,13 +2,16 @@
 //!
 //! The seed is the Rust interpreter (`ovo run`). Each version is built by
 //! the previous link of the chain (v0 by the seed); retired versions come
-//! from their git tags (see tests/common). For every version this checks
-//! that:
+//! from their git tags (see tests/common). Every link must build (the chain
+//! is cached between runs, see tests/common). For every active version this
+//! also checks that:
 //!
-//! - the previous link builds it into a native compiler;
 //! - the native compiler emits byte-identical LLVM IR for its own source as
 //!   the previous link did (the self-hosting fixed point);
 //! - the native compiler builds and links a working program on its own.
+//!
+//! Retired versions were checked the same way while they were active; their
+//! sources no longer change.
 //!
 //! Skipped when clang-18 is unavailable (set OVO_CLANG to use another
 //! clang).
@@ -29,7 +32,12 @@ fn every_version_reaches_a_fixed_point() {
     let dir = common::work_dir("fixed-points");
     let natives = common::native_compilers(&clang);
     let mut builder: Option<PathBuf> = None;
-    for (version, native) in common::version_names().into_iter().zip(natives) {
+    for ((version, home), native) in CHAIN.iter().zip(natives) {
+        let version = *version;
+        if *home == Home::Tag {
+            builder = Some(native.clone());
+            continue;
+        }
         let by_builder = dir.join(format!("{}-by-builder.ll", version));
         let by_itself = dir.join(format!("{}-by-itself.ll", version));
         common::build_with(builder.as_deref(), version, &by_builder, &["--emit-llvm"]);

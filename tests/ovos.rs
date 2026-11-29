@@ -125,7 +125,7 @@ fn path_dependencies_and_arguments() {
     );
     write(
         &ws.join("util/src/text.ovo"),
-        "(export (fn shout ((param s string)) string ((+ s \"!\"))))\n",
+        "(export-package (fn bang ((param s string)) string ((+ s \"!\"))))\n(export (fn shout ((param s string)) string ((bang s))))\n",
     );
     write(
         &ws.join("lib/ovos.ovo"),
@@ -338,4 +338,158 @@ fn ovos_builds_itself() {
         .output()
         .expect("cannot run built ovos");
     assert!(text(&usage.stdout).starts_with("usage: ovos"));
+}
+
+/// `ovos fmt` normalizes indentation and spacing but keeps line breaks,
+/// comments and multi-line strings; `--check` only lists files; unreadable
+/// files are reported and left alone.
+#[test]
+fn fmt_formats_the_package() {
+    let Some((tool, base)) = setup() else {
+        return;
+    };
+    let ws = fresh(&base, "fmt");
+    assert!(ovos(&tool, &ws, &["new", "pretty"]).status.success());
+    let pkg = ws.join("pretty");
+    write(
+        &pkg.join("ovos.ovo"),
+        "(package  (name \"pretty\") (version \"0.1.0\") (main \"src/main.ovo\"))\n(dependencies)\n",
+    );
+    let messy = "\n\n; header   \n(import \"util/twice.ovo\" u)\n(fn  main ()  Unit (\n  (let x 1)   ; trailing\n\t(if ( = x 1)\n            (println \"a  b\")\n     (println \"multi\n   line   \nstring\"   (u.twice x)))\n\n\n\n        ; inside\n  (println\"{}\"(+ x 1))\n          ))\n\n";
+    let pretty = "; header\n(import \"util/twice.ovo\" u)\n(fn main () Unit (\n    (let x 1)   ; trailing\n    (if (= x 1)\n        (println \"a  b\")\n        (println \"multi\n   line   \nstring\" (u.twice x)))\n\n    ; inside\n    (println \"{}\" (+ x 1))\n))\n";
+    write(&pkg.join("src/main.ovo"), messy);
+    let twice = "(export (fn twice ((param n int)) int ((* n 2))))\n";
+    write(&pkg.join("src/util/twice.ovo"), &format!("{}\n\n", twice));
+    let before = ovos(&tool, &pkg, &["run"]);
+    assert!(before.status.success(), "{}", text(&before.stderr));
+
+    let check = ovos(&tool, &pkg, &["fmt", "--check"]);
+    assert_eq!(check.status.code(), Some(1));
+    assert_eq!(
+        text(&check.stdout),
+        "ovos.ovo\nsrc/main.ovo\nsrc/util/twice.ovo\n"
+    );
+    assert_eq!(fs::read_to_string(pkg.join("src/main.ovo")).unwrap(), messy);
+
+    let formatted = ovos(&tool, &pkg, &["fmt"]);
+    assert!(formatted.status.success(), "{}", text(&formatted.stderr));
+    assert_eq!(fs::read_to_string(pkg.join("src/main.ovo")).unwrap(), pretty);
+    assert_eq!(
+        fs::read_to_string(pkg.join("src/util/twice.ovo")).unwrap(),
+        twice
+    );
+    assert_eq!(
+        fs::read_to_string(pkg.join("ovos.ovo")).unwrap(),
+        "(package (name \"pretty\") (version \"0.1.0\") (main \"src/main.ovo\"))\n(dependencies)\n"
+    );
+    let again = ovos(&tool, &pkg, &["fmt", "--check"]);
+    assert!(again.status.success(), "formatting is idempotent");
+    assert_eq!(text(&again.stdout), "");
+    let after = ovos(&tool, &pkg, &["run"]);
+    assert_eq!(text(&after.stdout), text(&before.stdout));
+
+    // named files; a file that does not read is reported and left alone
+    let broken = "(fn main () Unit (\n  (println \"x\")\n";
+    write(&ws.join("broken.ovo"), broken);
+    write(&ws.join("loose.ovo"), "(fn  f () int (1))\n");
+    let named = ovos(&tool, &ws, &["fmt", "broken.ovo", "loose.ovo"]);
+    assert_eq!(named.status.code(), Some(1));
+    assert_eq!(
+        text(&named.stderr),
+        "error: broken.ovo:1:18: unclosed '('\n"
+    );
+    assert_eq!(fs::read_to_string(ws.join("broken.ovo")).unwrap(), broken);
+    assert_eq!(
+        fs::read_to_string(ws.join("loose.ovo")).unwrap(),
+        "(fn f () int (1))\n"
+    );
+    let outside = ovos(&tool, &ws, &["fmt"]);
+    assert_eq!(outside.status.code(), Some(1));
+    assert!(text(&outside.stderr).contains("could not find ovos.ovo"));
+}
+
+/// ovos's own sources are kept formatted.
+#[test]
+fn ovos_sources_are_formatted() {
+    let Some((tool, _)) = setup() else {
+        return;
+    };
+    let check = ovos(&tool, Path::new("ovos"), &["fmt", "--check"]);
+    assert!(
+        check.status.success(),
+        "run `ovos fmt` in ovos/: {}{}",
+        text(&check.stdout),
+        text(&check.stderr)
+    );
+}
+
+/// A package with C code: (native ...) compiles and links it into programs
+/// that depend on the package, and `ovos bindgen` writes its decls from the
+/// header; the app also links libm directly.
+#[test]
+fn native_code_and_bindgen() {
+    let Some((tool, base)) = setup() else {
+        return;
+    };
+    let ws = fresh(&base, "native");
+    let lib = ws.join("cmath");
+    write(
+        &lib.join("ovos.ovo"),
+        "(package (name \"cmath\") (version \"0.1.0\"))\n(native (sources \"c/cmath.c\") (include \"c\"))\n",
+    );
+    write(
+        &lib.join("c/cmath.h"),
+        "#include <stdint.h>\n#include <stddef.h>\nint64_t gcd(int64_t a, int64_t b);\nsize_t count_vowels(const char *text);\nconst char *cmath_version(void);\nvoid scratch(char *buffer);\ntypedef struct acc acc;\nacc *acc_new(void);\nvoid acc_add(acc *a, int64_t n);\nint64_t acc_total(const acc *a);\n",
+    );
+    write(
+        &lib.join("c/cmath.c"),
+        "#include \"cmath.h\"\n#include \"ovort.h\"\nint64_t gcd(int64_t a, int64_t b) { while (b) { int64_t t = a % b; a = b; b = t; } return a; }\nsize_t count_vowels(const char *t) { size_t n = 0; for (; *t; t++) n += *t == 'a' || *t == 'e' || *t == 'i' || *t == 'o' || *t == 'u'; return n; }\nconst char *cmath_version(void) { return \"1.0\"; }\nvoid scratch(char *b) { b[0] = 0; }\n#include <stdlib.h>\nstruct acc { int64_t total; };\nacc *acc_new(void) { acc *a = calloc(1, sizeof *a); return a; }\nvoid acc_add(acc *a, int64_t n) { a->total += n; }\nint64_t acc_total(const acc *a) { return a->total; }\n",
+    );
+    let generated = ovos(&tool, &lib, &["bindgen", "c/cmath.h", "-o", "src/cmath.ovo"]);
+    assert!(generated.status.success(), "{}", text(&generated.stderr));
+    let bindings = fs::read_to_string(lib.join("src/cmath.ovo")).unwrap();
+    assert!(
+        bindings.contains("(decl gcd ((param a c-int64) (param b c-int64)) c-int64)"),
+        "{}",
+        bindings
+    );
+    assert!(bindings.contains("(decl count-vowels ((param text c-string)) c-size)"));
+    assert!(bindings.contains("(decl cmath-version () c-string)"));
+    assert!(bindings.contains("; skipped scratch: parameter 1 has type 'char *'"));
+    // a pointer to a struct the header only names becomes an opaque type
+    assert!(bindings.contains("(opaque acc)"), "{}", bindings);
+    assert!(bindings.contains("(decl acc-add ((param a acc) (param n c-int64)) Unit)"));
+    assert!(!bindings.contains("uint64_t"), "only the header's own functions");
+
+    let app = ws.join("app");
+    write(
+        &app.join("ovos.ovo"),
+        "(package (name \"app\") (version \"0.1.0\") (main \"src/main.ovo\"))\n(dependencies (cmath (path \"../cmath\")))\n(native (libs \"m\"))\n",
+    );
+    write(
+        &app.join("src/main.ovo"),
+        "(import \"@cmath/cmath.ovo\" c)\n(decl cbrt ((param x c-double)) c-double)\n(fn main () Unit (\n    (println \"{} {} {} {}\" (c.gcd 84 36) (c.count-vowels \"education\") (c.cmath-version) (cbrt 64.0))\n    (let a (c.acc-new))\n    (c.acc-add a 40)\n    (c.acc-add a 2)\n    (println \"{} {}\" (c.acc-total a) a)\n))\n",
+    );
+    let run = ovos(&tool, &app, &["run"]);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert_eq!(text(&run.stdout), "12 5 1.0 4\n42 <acc>\n");
+
+    // manifest errors
+    write(
+        &app.join("ovos.ovo"),
+        "(package (name \"app\") (version \"0.1.0\") (main \"src/main.ovo\"))\n(native (sources \"missing.c\"))\n",
+    );
+    let missing = ovos(&tool, &app, &["build"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        text(&missing.stderr).contains("ovos.ovo:2:18: error: native source 'missing.c' not found"),
+        "{}",
+        text(&missing.stderr)
+    );
+    write(
+        &app.join("ovos.ovo"),
+        "(package (name \"app\") (version \"0.1.0\") (main \"src/main.ovo\"))\n(native (flags \"-O3\"))\n",
+    );
+    let unknown = ovos(&tool, &app, &["build"]);
+    assert!(text(&unknown.stderr).contains("native entries are (sources"));
 }

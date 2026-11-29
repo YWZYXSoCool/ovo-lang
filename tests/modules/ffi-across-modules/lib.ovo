@@ -1,0 +1,6 @@
+(export
+    (c-struct Span ((field start c-int) (field end c-int)))
+    (struct Tally ((field n int)))
+    (decl span-length ((param s Span)) c-int)
+    (decl repeat ((param times c-int) (param f c-function) (param data Tally)) Unit)
+    (callback bump ((param data Tally)) Unit ((set-field data n (+ (. data n) 1)))))

@@ -1,0 +1,3 @@
+(fn main () Unit (
+    (export-package (fn f () int (1)))
+))

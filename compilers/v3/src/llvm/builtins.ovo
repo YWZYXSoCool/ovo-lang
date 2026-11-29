@@ -1,0 +1,209 @@
+; LLVM backend: builtins.
+
+(import "base.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../typeck.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "expr.ovo" _ *)
+(import "display.ovo" _ *)
+(import "@std/macros.ovo" _ (when return-if inc!))
+
+; --- builtins ---------------------------------------------------------------------
+
+(export (fn arg-text ((param values (array Val)) (param index int)) string (
+    (. (at values index) text)
+)))
+
+; Calls runtime function `callee` with pointer/int/float arguments built by
+; the caller, optionally followed by the span.
+(fn runtime-call ((param g Gen) (param ty Ty) (param callee string) (param args string)) Val (
+    (if (= ty (TyUnit))
+        (do
+            (ins g (+ "call void " callee "(" args ")"))
+            (unit-val)
+        )
+        (call-value g ty callee args))
+))
+
+; Runtime predicates return i32; ovo bools are i1.
+(fn runtime-predicate ((param g Gen) (param callee string) (param args string)) Val (
+    (let wide (tmp g))
+    (ins g (+ wide " = call i32 " callee "(" args ")"))
+    (let result (tmp g))
+    (ins g (+ result " = icmp ne i32 " wide ", 0"))
+    (Val result (TyBool))
+))
+
+(fn intrinsic ((param g Gen) (param name string) (param args string)) Val (
+    (call-value g (TyFloat) (+ "@llvm." name ".f64") args)
+))
+
+(export (fn gen-builtin ((param g Gen) (param expr Expr) (param name string) (param args (array Expr))) Val (
+    (when (= name "c-function")
+        ; the C entry point of the callback the argument names
+        (let target
+            (match (. (at args 0) kind)
+                (case EStr (text) text)
+                (else "")
+            ))
+        (let signature (at (. (. g cx) fns) (find-fn (. g cx) target)))
+        (return (Val (+ "@\"" (. signature callback-symbol) "\"") (TyStruct "c-function"))))
+    (let values (gen-exprs g args))
+    (let span (. expr span))
+    (let at-span (+ ", " (span-args span)))
+    (let ty (. expr ty))
+    (let first (if (> (len values) 0) (at values 0) (unit-val)))
+    (return-if (never? (. first ty)) (Val "poison" ty))
+    (let a (arg-text values 0))
+    (let ptr-a (+ "ptr " a))
+    (let ptr-ab (if (> (len values) 1) (+ "ptr " a ", ptr " (arg-text values 1)) ""))
+    (match name
+        (case "null?"
+            (let result (tmp g))
+            (ins g (+ result " = icmp eq ptr " a ", null"))
+            (Val result (TyBool))
+        )
+        (case "exit"
+            (ins g (+ "call void @ovo_exit(i64 " a at-span ")"))
+            (terminate g "unreachable")
+            (Val "poison" (TyNever))
+        )
+        (case "abs"
+            (if (= (. first ty) (TyInt))
+                (call-value g (TyInt) "@ovo_abs_i64" (+ "i64 " a at-span))
+                (intrinsic g "fabs" (+ "double " a)))
+        )
+        (case "min" (gen-min-max g values true span))
+        (case "max" (gen-min-max g values false span))
+        (case "sqrt"
+            (if (= (. first ty) (TyInt))
+                (do
+                    (let widened (tmp g))
+                    (ins g (+ widened " = sitofp i64 " a " to double"))
+                    (intrinsic g "sqrt" (+ "double " widened))
+                )
+                (intrinsic g "sqrt" (+ "double " a)))
+        )
+        (case "to-float"
+            (let result (tmp g))
+            (ins g (+ result " = sitofp i64 " a " to double"))
+            (Val result (TyFloat))
+        )
+        (case "to-int" (call-value g (TyInt) "@ovo_to_int" (+ "double " a at-span)))
+        (case "parse-int" (call-value g (TyInt) "@ovo_parse_int" (+ ptr-a at-span)))
+        (case "parse-float" (call-value g (TyFloat) "@ovo_parse_float" (+ ptr-a at-span)))
+        (case "upper" (call-value g ty "@ovo_str_upper" ptr-a))
+        (case "lower" (call-value g ty "@ovo_str_lower" ptr-a))
+        (case "trim" (call-value g ty "@ovo_str_trim" ptr-a))
+        (case "whitespace?" (runtime-predicate g "@ovo_str_all_whitespace" ptr-a))
+        (case "chars" (call-value g ty "@ovo_str_chars" ptr-a))
+        (case "bytes" (call-value g ty "@ovo_str_bytes" ptr-a))
+        (case "ord" (call-value g ty "@ovo_str_ord" (+ ptr-a at-span)))
+        (case "chr" (call-value g ty "@ovo_chr" (+ "i64 " a at-span)))
+        (case "starts-with" (runtime-predicate g "@ovo_str_starts_with" ptr-ab))
+        (case "ends-with" (runtime-predicate g "@ovo_str_ends_with" ptr-ab))
+        (case "split" (call-value g ty "@ovo_str_split" (+ ptr-ab at-span)))
+        (case "join" (call-value g ty "@ovo_str_join" ptr-ab))
+        (case "replace"
+            (call-value g ty "@ovo_str_replace" (+ ptr-ab ", ptr " (arg-text values 2) at-span))
+        )
+        (case "contains"
+            (if (= (. first ty) (TyString))
+                (runtime-predicate g "@ovo_str_contains" ptr-ab)
+                (gen-array-contains g first (at values 1)))
+        )
+        (case "insert"
+            (let element-ty (element-type (. first ty)))
+            (let slot
+                (call-value g (TyString) "@ovo_array_insert_slot"
+                    (+ ptr-a ", i64 " (arg-text values 1) ", i64 " (ll-size element-ty) at-span)))
+            (store g (at values 2) element-ty (. slot text))
+            (unit-val)
+        )
+        (case "remove"
+            (runtime-call g (TyUnit) "@ovo_array_remove"
+                (+ ptr-a ", i64 " (arg-text values 1) ", i64 " (ll-size (element-type (. first ty)))
+                    at-span))
+        )
+        (case "slice"
+            (call-value g ty "@ovo_array_slice"
+                (+ ptr-a ", i64 " (arg-text values 1) ", i64 " (arg-text values 2) ", i64 "
+                    (ll-size (element-type (. first ty))) at-span))
+        )
+        (case "read-file" (call-value g ty "@ovo_read_file" (+ ptr-a at-span)))
+        (case "read-lines" (call-value g ty "@ovo_read_lines" (+ ptr-a at-span)))
+        (case "write-file" (runtime-call g (TyUnit) "@ovo_write_file" (+ ptr-ab at-span)))
+        (case "append-file" (runtime-call g (TyUnit) "@ovo_append_file" (+ ptr-ab at-span)))
+        (case "file-exists?" (runtime-predicate g "@ovo_file_exists" ptr-a))
+        (case "remove-file" (runtime-call g (TyUnit) "@ovo_remove_file" (+ ptr-a at-span)))
+        (case "run-process" (call-value g (TyInt) "@ovo_run_process" (+ ptr-ab at-span)))
+        (else
+            (unsupported g (+ "builtin '" name "'"))
+            (Val "poison" ty)
+        )
+    )
+)))
+
+; min/max fold left to right; floats use llvm.minnum/maxnum, which is what
+; Rust's f64::min/max compile to.
+(fn gen-min-max ((param g Gen) (param values (array Val)) (param is-min bool) (param span Span)) Val (
+    (let ty (. (at values 0) ty))
+    (let acc (. (at values 0) text))
+    (let index 1)
+    (while (< index (len values))
+        (let next (. (at values index) text))
+        (if (= ty (TyInt))
+            (do
+                (let better (tmp g))
+                (ins g (+ better " = icmp " (if is-min "slt" "sgt") " i64 " next ", " acc))
+                (let chosen (tmp g))
+                (ins g (+ chosen " = select i1 " better ", i64 " next ", i64 " acc))
+                (set acc chosen)
+            )
+            (set acc
+                (. (intrinsic g (if is-min "minnum" "maxnum")
+                    (+ "double " acc ", double " next)) text)))
+        (inc! index)
+    )
+    (Val acc ty)
+))
+
+; (contains array needle): element-wise structural equality, in order.
+(fn gen-array-contains ((param g Gen) (param items Val) (param needle Val)) Val (
+    (let element-ty (element-type (. items ty)))
+    (let found (new-slot g (TyBool)))
+    (let index-slot (new-slot g (TyInt)))
+    (ins g (+ "store i1 false, ptr " found))
+    (ins g (+ "store i64 0, ptr " index-slot))
+    (let length (load g (TyInt) (. items text)))
+    (let data (load g (TyString) (field-address g "{ i64, i64, ptr }" (. items text) 2)))
+    (let loop-label (new-label g "search"))
+    (let body-label (new-label g "probe"))
+    (let hit-label (new-label g "hit"))
+    (let miss-label (new-label g "miss"))
+    (let done-label (new-label g "searched"))
+    (ins g (+ "br label %" loop-label))
+    (place-label g loop-label)
+    (let index (load g (TyInt) index-slot))
+    (let more (tmp g))
+    (ins g (+ more " = icmp slt i64 " (. index text) ", " (. length text)))
+    (ins g (+ "br i1 " more ", label %" body-label ", label %" done-label))
+    (place-label g body-label)
+    (let address (tmp g))
+    (ins g (+ address " = getelementptr " (ll-type element-ty) ", ptr " (. data text) ", i64 "
+        (. index text)))
+    (let element (load g element-ty address))
+    (let same (equals g element-ty (. element text) (. needle text)))
+    (ins g (+ "br i1 " (. same text) ", label %" hit-label ", label %" miss-label))
+    (place-label g hit-label)
+    (ins g (+ "store i1 true, ptr " found))
+    (ins g (+ "br label %" done-label))
+    (place-label g miss-label)
+    (let following (tmp g))
+    (ins g (+ following " = add i64 " (. index text) ", 1"))
+    (ins g (+ "store i64 " following ", ptr " index-slot))
+    (ins g (+ "br label %" loop-label))
+    (place-label g done-label)
+    (load g (TyBool) found)
+))

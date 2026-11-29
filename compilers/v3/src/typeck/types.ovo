@@ -1,0 +1,355 @@
+; Type checking: types, expected types, builtin signatures and scopes.
+
+(import "../modules.ovo" _ *)
+(import "../surface.ovo" _ *)
+(import "../syntax.ovo" _ *)
+(import "../util.ovo" _ *)
+(import "ffi.ovo" _ (c-type?))
+(import "@std/macros.ovo" _ (when return-if each-index each dec!))
+
+; ---------------------------------------------------------------------------
+; Type checking (mirrors src/typeck.rs).
+; ---------------------------------------------------------------------------
+
+(export (enum Ty (
+    (case TyInt)
+    (case TyFloat)
+    (case TyBool)
+    (case TyString)
+    (case TyUnit)
+    (case TyNever)
+    (case TyArray Ty)
+    (case TyStruct string)
+    (case TyEnum string)
+    ; a closure: parameter types and result
+    (case TyFn (array Ty) Ty)
+)))
+
+; The expected type passed down while checking (Rust's `Option<&Ty>`).
+(export (enum Want (
+    (case WantAny)
+    (case WantTy Ty)
+)))
+
+(export (enum Lookup (
+    (case Found Ty)
+    (case Missing)
+)))
+
+(export (fn show-ty ((param ty Ty)) string (
+    (match ty
+        (case TyInt () "int")
+        (case TyFloat () "float")
+        (case TyBool () "bool")
+        (case TyString () "string")
+        (case TyUnit () "Unit")
+        (case TyNever () "!")
+        (case TyArray (inner) (+ "(array " (show-ty inner) ")"))
+        (case TyStruct (name) name)
+        (case TyEnum (name) name)
+        (case TyFn (params ret)
+            (let parts (array string) (array))
+            (each param-ty params (push parts (show-ty param-ty)))
+            (+ "(fn (" (join parts " ") ") " (show-ty ret) ")")
+        )
+    )
+)))
+
+(export (fn primitive-type-name? ((param name string)) bool (
+    (contains
+        (array "int" "Int" "float" "Float" "bool" "Bool" "string" "String" "unit" "Unit")
+        name)
+)))
+
+; Only valid when `primitive-type-name?` holds.
+(fn primitive-ty ((param name string)) Ty (
+    (match (lower name)
+        (case "int" (TyInt))
+        (case "float" (TyFloat))
+        (case "bool" (TyBool))
+        (case "string" (TyString))
+        (else (TyUnit))
+    )
+))
+
+(export (fn numeric-ty? ((param ty Ty)) bool (
+    (or (= ty (TyInt)) (= ty (TyFloat)))
+)))
+
+(export (fn never? ((param ty Ty)) bool (
+    (= ty (TyNever))
+)))
+
+; `extern-symbol` is the C symbol of a declared external function ("" for
+; functions with a body and for declarations bound to builtins).
+(export (struct FnSig (
+    (field name string)
+    (field params (array Ty))
+    (field ret Ty)
+    (field span Span)
+    (field extern-symbol string)
+    (field is-macro bool)
+    ; for an external function: the C type of each parameter and of the
+    ; result ("" where the ovo type itself is passed; see ffi.ovo)
+    (field c-params (array string))
+    (field c-ret string)
+    ; for a (callback ...): the C symbol of its C entry point
+    (field callback-symbol string)
+    ; defined in ovo (not a decl), so usable as a closure value
+    (field has-body bool)
+)))
+
+; Signature of a builtin whose type does not depend on its arguments; `known`
+; is false for the others, which cannot be declared yet.
+(export (struct BuiltinSig (
+    (field known bool)
+    (field params (array Ty))
+    (field ret Ty)
+)))
+
+(export (fn builtin-signature ((param name string)) BuiltinSig (
+    (let s (TyString))
+    (let strings (TyArray (TyString)))
+    (match name
+        (case "upper" (BuiltinSig true (array s) s))
+        (case "lower" (BuiltinSig true (array s) s))
+        (case "trim" (BuiltinSig true (array s) s))
+        (case "chars" (BuiltinSig true (array s) strings))
+        (case "whitespace?" (BuiltinSig true (array s) (TyBool)))
+        (case "starts-with" (BuiltinSig true (array s s) (TyBool)))
+        (case "ends-with" (BuiltinSig true (array s s) (TyBool)))
+        (case "split" (BuiltinSig true (array s s) strings))
+        (case "join" (BuiltinSig true (array strings s) s))
+        (case "replace" (BuiltinSig true (array s s s) s))
+        (case "parse-int" (BuiltinSig true (array s) (TyInt)))
+        (case "parse-float" (BuiltinSig true (array s) (TyFloat)))
+        (case "to-int" (BuiltinSig true (array (TyFloat)) (TyInt)))
+        (case "to-float" (BuiltinSig true (array (TyInt)) (TyFloat)))
+        (case "read-file" (BuiltinSig true (array s) s))
+        (case "write-file" (BuiltinSig true (array s s) (TyUnit)))
+        (case "append-file" (BuiltinSig true (array s s) (TyUnit)))
+        (case "read-lines" (BuiltinSig true (array s) strings))
+        (case "file-exists?" (BuiltinSig true (array s) (TyBool)))
+        (case "remove-file" (BuiltinSig true (array s) (TyUnit)))
+        (case "bytes" (BuiltinSig true (array s) (TyArray (TyInt))))
+        (case "ord" (BuiltinSig true (array s) (TyInt)))
+        (case "chr" (BuiltinSig true (array (TyInt)) s))
+        (case "run-process" (BuiltinSig true (array s strings) (TyInt)))
+        (else (BuiltinSig false (array) (TyUnit)))
+    )
+)))
+
+(export (fn show-signature ((param params (array Ty)) (param ret Ty)) string (
+    (let parts (array string) (array))
+    (each-index index (len params)
+        (push parts (show-ty (at params index)))
+    )
+    (+ "(" (join parts " ") ") -> " (show-ty ret))
+)))
+
+; C symbol of an external function: its name without the module prefix,
+; with '-' as '_'. Returns "" when the name cannot be a C symbol.
+(export (fn extern-symbol-of ((param name string)) string (
+    (let short (short-name name))
+    (return-if (or (contains short "?") (contains short "!")) "")
+    (replace short "-" "_")
+)))
+
+(export (struct StructInfo (
+    (field name string)
+    (field field-names (array string))
+    (field field-tys (array Ty))
+    ; "", "opaque" or "c" (StructDef's kind)
+    (field kind string)
+    ; for a C struct: each field's C type (ffi.ovo; "c-pointer" for an
+    ; opaque type or C struct field)
+    (field c-types (array string))
+)))
+
+(export (struct EnumInfo (
+    (field name string)
+    (field variant-names (array string))
+    (field payloads (array (array Ty)))
+)))
+
+(export (struct Ctor (
+    (field name string)
+    (field enum-name string)
+    (field payload (array Ty))
+)))
+
+(export (struct Scope (
+    (field names (array string))
+    (field tys (array Ty))
+)))
+
+(export (struct Checker (
+    (field f Fail)
+    (field fns (array FnSig))
+    (field structs (array StructInfo))
+    (field enums (array EnumInfo))
+    (field ctors (array Ctor))
+    (field struct-names (array string))
+    (field enum-names (array string))
+    (field scopes (array Scope))
+    (field ret Ty)
+    ; internal name of @std/syntax.ovo's Syntax enum ("" when not loaded)
+    (field syntax-enum string)
+    ; false when checking the compile-time program that runs macros
+    (field require-main bool)
+    ; the lambdas being checked, innermost last, with the number of scopes
+    ; outside each: a variable from those scopes is captured
+    (field lambdas (array Lambda))
+    (field lambda-bounds (array int))
+    (field lambda-count int)
+)))
+
+; Result type accumulated across match arms (Rust's `Option<Ty>`).
+(export (struct ArmResult (
+    (field known bool)
+    (field ty Ty)
+)))
+
+(export (fn bad? ((param cx Checker)) bool (
+    (. (. cx f) failed)
+)))
+
+(export (fn type-error ((param cx Checker) (param span Span) (param message string)) Ty (
+    (fail-at (. cx f) span message)
+    (TyNever)
+)))
+
+(export (fn find-fn ((param cx Checker) (param name string)) int (
+    (each-index index (len (. cx fns))
+        (return-if (= (. (at (. cx fns) index) name) name) index)
+    )
+    -1
+)))
+
+(export (fn find-struct ((param cx Checker) (param name string)) int (
+    (each-index index (len (. cx structs))
+        (return-if (= (. (at (. cx structs) index) name) name) index)
+    )
+    -1
+)))
+
+(export (fn find-enum ((param cx Checker) (param name string)) int (
+    (each-index index (len (. cx enums))
+        (return-if (= (. (at (. cx enums) index) name) name) index)
+    )
+    -1
+)))
+
+(export (fn find-ctor ((param cx Checker) (param name string)) int (
+    (each-index index (len (. cx ctors))
+        (return-if (= (. (at (. cx ctors) index) name) name) index)
+    )
+    -1
+)))
+
+(export (fn resolve-type ((param cx Checker) (param ty TypeX)) Ty (
+    (match ty
+        (case TArray (inner span) (TyArray (resolve-type cx inner)))
+        (case TFn (params ret span)
+            (let resolved (array Ty) (array))
+            (each param-ty params
+                (push resolved (resolve-type cx param-ty))
+                (return-if (bad? cx) (TyNever)))
+            (TyFn resolved (resolve-type cx ret))
+        )
+        (case TName (name span)
+            (return-if (= name "array")
+                (type-error cx span "type (array T) takes exactly one element type"))
+            (return-if (primitive-type-name? name) (primitive-ty name))
+            (return-if (contains (. cx struct-names) name) (TyStruct name))
+            (return-if (contains (. cx enum-names) name) (TyEnum name))
+            (return-if (c-type? name)
+                (type-error cx span
+                    (+ "C type '" name "' is only valid in the signature of an external decl")))
+            (type-error cx span (+ "unknown type '" name "'"))
+        )
+    )
+)))
+
+; --- scopes ---------------------------------------------------------------
+
+(export (fn push-scope ((param cx Checker)) Unit (
+    (push (. cx scopes) (Scope (array) (array)))
+)))
+
+(export (fn pop-scope ((param cx Checker)) Unit (
+    (remove (. cx scopes) (- (len (. cx scopes)) 1))
+)))
+
+(export (fn declare ((param cx Checker) (param name string) (param ty Ty)) Unit (
+    (return-if (= name "_"))
+    (let scope (at (. cx scopes) (- (len (. cx scopes)) 1)))
+    (push (. scope names) name)
+    (push (. scope tys) ty)
+)))
+
+(export (fn lookup ((param cx Checker) (param name string)) Lookup (
+    (let scope-index (- (len (. cx scopes)) 1))
+    (while (>= scope-index 0)
+        (let scope (at (. cx scopes) scope-index))
+        (let index (- (len (. scope names)) 1))
+        (while (>= index 0)
+            (return-if (= (at (. scope names) index) name)
+                (Found (at (. scope tys) index)))
+            (dec! index)
+        )
+        (dec! scope-index)
+    )
+    (Missing)
+)))
+
+; Like lookup, for a use of the variable: when it comes from outside the
+; lambdas being checked, each of those lambdas captures it. `captured` is
+; set to whether the innermost one does.
+(export (fn lookup-use ((param cx Checker) (param name string)) Lookup (
+    (let scope-index (- (len (. cx scopes)) 1))
+    (while (>= scope-index 0)
+        (let scope (at (. cx scopes) scope-index))
+        (let index (- (len (. scope names)) 1))
+        (while (>= index 0)
+            (when (= (at (. scope names) index) name)
+                (let ty (at (. scope tys) index))
+                (each-index k (len (. cx lambdas))
+                    (let lambda-def (at (. cx lambdas) k))
+                    (when (and (< scope-index (at (. cx lambda-bounds) k))
+                        (not (contains (. lambda-def captures) name)))
+                        (push (. lambda-def captures) name)
+                        (push (. lambda-def capture-tys) ty)))
+                (return (Found ty)))
+            (dec! index)
+        )
+        (dec! scope-index)
+    )
+    (Missing)
+)))
+
+; Whether variable `name` comes from outside the innermost lambda being
+; checked (so the lambda holds a copy of it).
+(export (fn captured? ((param cx Checker) (param name string)) bool (
+    (let depth (len (. cx lambdas)))
+    (return-if (= depth 0) false)
+    (let bound (at (. cx lambda-bounds) (- depth 1)))
+    (let scope-index (- (len (. cx scopes)) 1))
+    (while (>= scope-index 0)
+        (return-if (contains (. (at (. cx scopes) scope-index) names) name) (< scope-index bound))
+        (dec! scope-index)
+    )
+    false
+)))
+
+(export (fn require ((param cx Checker) (param actual Ty) (param want Want) (param span Span)) Ty (
+    (match want
+        (case WantTy (expected)
+            (if (and (not (= actual expected)) (not (never? actual)))
+                (type-error cx span
+                    (+ "type mismatch: expected " (show-ty expected) ", found " (show-ty actual)))
+                actual)
+        )
+        (case WantAny () actual)
+    )
+)))
